@@ -1,0 +1,20 @@
+# Maven build output
+/target/
+*.class
+
+# Local IDE metadata
+.idea/
+*.iml
+.classpath
+.project
+.settings/
+
+# Local machine configuration and credentials
+/.aws/
+.env
+.env.*
+!.env.example
+
+# Logs and OS metadata
+*.log
+.DS_Store
