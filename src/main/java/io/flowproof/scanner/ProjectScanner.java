@@ -27,6 +27,15 @@ public final class ProjectScanner {
             }
         }
 
+        return scanSource(sourceRoot);
+    }
+
+    /** Quét một source root bổ sung do người dùng chọn, ví dụ module anh em. */
+    public List<Path> scanSource(Path sourceRoot) throws IOException {
+        var attributes = Files.readAttributes(sourceRoot, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attributes.isDirectory()) {
+            throw new NotDirectoryException(sourceRoot.toString());
+        }
         // find cung cấp luôn metadata khi duyệt và mặc định không đi theo symlink.
         // Stream duyệt lười và giữ thư mục mở, nên thu kết quả trước khi đóng.
         try (var files = Files.find(sourceRoot, Integer.MAX_VALUE,

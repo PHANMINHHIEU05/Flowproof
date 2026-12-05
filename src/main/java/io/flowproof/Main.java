@@ -1,6 +1,11 @@
 package io.flowproof;
 
 import io.flowproof.analysis.ProjectAnalyzer;
+import io.flowproof.analysis.FlowExplorer;
+import io.flowproof.analysis.CallerExplorer;
+import io.flowproof.analysis.AnalysisReport;
+import io.flowproof.analysis.TreeDisplay;
+import io.flowproof.cli.QueryOptions;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.logging.Logger;
@@ -8,10 +13,27 @@ import java.util.logging.Logger;
 public class Main {
     private static final Logger LOGGER = Logger.getLogger(Main.class.getName());
 
-    public static void main(String[] args) throws IOException {
-        if (args.length != 1) {
-            LOGGER.warning("Cần truyền một đối số là đường dẫn đến project.");
+    public static void main(String[] args) {
+        try {
+            int status = run(args);
+            if (status != 0) System.exit(status);
+        } catch (IOException | IllegalArgumentException failure) {
+            LOGGER.severe(failure.getMessage());
             System.exit(2);
+        }
+    }
+
+    static int run(String[] args) throws IOException {
+        if (args.length == 1 && (args[0].equals("--help") || args[0].equals("-h"))) {
+            LOGGER.info(USAGE);
+            return 0;
+        }
+        if (args.length >= 2) {
+            return query(args);
+        }
+        if (args.length == 0) {
+            LOGGER.warning(USAGE);
+            return 2;
         }
         var report = new ProjectAnalyzer().analyze(Path.of(args[0]));
         report.types.forEach(t -> LOGGER.info(t.kind() + " " + t.name() + " " + t.location()
@@ -24,5 +46,71 @@ public class Main {
         report.diagnostics.forEach(LOGGER::warning);
         LOGGER.info("Types=" + report.types.size() + ", methods=" + report.methods.size()
                 + ", endpoints=" + report.endpoints.size() + ", calls=" + report.calls.size());
+        return 0;
+    }
+
+    private static final String USAGE = "Main <project> | endpoints <project> [--filter <text>] "
+            + "| flow <project> <method hoặc HTTP path> | callers <project> <method> [--depth 1..10] "
+            + "[--source-root <src/main/java>]... [--classpath-file <file>] [--package <prefix>] [--diagnostics]";
+
+    private static int query(String[] args) throws IOException {
+        QueryOptions options = QueryOptions.parse(args);
+        String filter = options.filter();
+        boolean list = options.endpoints();
+        var analyzer = new ProjectAnalyzer();
+        AnalysisReport report;
+        if (list) report = analyzer.analyzeEndpoints(options.root(), options.sources(), options.jars());
+        else if (options.callers()) report = analyzer.analyzeCallers(options.root(), options.sources(), options.jars(), filter, options.depth());
+        else report = analyzer.analyzeFlow(options.root(), options.sources(), options.jars(), filter, options.depth());
+        if (!report.diagnostics.isEmpty()) {
+            LOGGER.warning("Có " + report.diagnostics.size() + " cảnh báo phân tích. "
+                    + "Cây có thể thiếu method hoặc quan hệ. Thêm --diagnostics để xem chi tiết.");
+        }
+        if (options.diagnostics()) {
+            report.diagnostics.forEach(LOGGER::warning);
+            report.calls.stream().filter(call -> !call.resolved()).forEach(call ->
+                    LOGGER.warning(call.location() + " unresolved: " + call.expression() + " (" + call.reason() + ")"));
+        }
+        if (options.callers()) return printCallers(report, filter, options.depth(), options.packagePrefix());
+        var explorer = new FlowExplorer(report);
+        if (list) {
+            var endpoints = explorer.search(filter);
+            endpoints.forEach(endpoint -> LOGGER.info(explorer.describe(endpoint)));
+            if (endpoints.isEmpty()) LOGGER.info("Không tìm thấy endpoint: " + filter);
+            return endpoints.isEmpty() ? 1 : 0;
+        }
+        var matches = explorer.selectStarts(filter);
+        if (matches.isEmpty()) {
+            LOGGER.info("Không tìm thấy endpoint hoặc method: " + filter);
+            return 1;
+        }
+        if (matches.size() > 1) {
+            matches.forEach(e -> LOGGER.info(explorer.describe(e)));
+            LOGGER.warning("Nhiều kết quả khớp. Hãy chọn HTTP method và path hoặc chữ ký method đầy đủ.");
+            return 2;
+        }
+        LOGGER.info(explorer.tree(matches.getFirst(), options.depth(), TreeDisplay.compact(report, options.packagePrefix())));
+        return 0;
+    }
+
+    private static int printCallers(AnalysisReport report, String filter, int depth, String packagePrefix) {
+        var explorer = new CallerExplorer(report);
+        var matches = explorer.select(filter);
+        if (matches.isEmpty()) {
+            LOGGER.info("Không tìm thấy method trong source đã chọn: " + filter);
+            return 1;
+        }
+        if (matches.size() > 1) {
+            matches.forEach(method -> LOGGER.info(explorer.describe(method)));
+            LOGGER.warning("Nhiều method khớp. Hãy dùng chữ ký đầy đủ gồm kiểu tham số.");
+            return 2;
+        }
+        LOGGER.info(explorer.tree(matches.getFirst(), depth, TreeDisplay.compact(report, packagePrefix)));
+        long unresolved = report.calls.stream().filter(call -> !call.resolved()).count();
+        if (unresolved > 0) {
+            LOGGER.warning("Có " + unresolved + " vị trí gọi có cùng tên method chưa phân giải được. "
+                    + "Kết quả có thể thiếu caller.");
+        }
+        return 0;
     }
 }
