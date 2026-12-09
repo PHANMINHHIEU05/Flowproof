@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Local, read-only catalogue of FlowProof reports. Run from any directory."""
+import argparse
+import hashlib
+import json
+import mimetypes
+import re
+import threading
+import subprocess
+import tempfile
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = ROOT / "target"
+PAGE = ROOT / "demo/web/home.html"
+
+
+def discover():
+    rows, files = [], {}
+    def entry(path, category, title, links):
+        links = {label: p for label, p in links.items()
+                 if p.is_file() and p.resolve().is_relative_to(TARGET.resolve())}
+        if not links:
+            return
+        key = str(path.relative_to(TARGET))
+        actions = []
+        for label, p in links.items():
+            token = hashlib.sha256(str(p).encode()).hexdigest()[:24]
+            files[token] = p
+            actions.append({"label": label, "url": "/report/" + token})
+        stamp = max(p.stat().st_mtime for p in links.values())
+        rows.append(dict(key=key, title=title, category=category, timestamp=stamp,
+                         structured=category=="scenario" and links.get("Kịch bản",Path()).suffix==".html",
+                         date=datetime.fromtimestamp(stamp).strftime("%d/%m/%Y · %H:%M"), actions=actions))
+    for run in (TARGET/"scenario-runs").glob("run-*"):
+        report = run/"report.html"
+        entry(run,"scenario",run.name,{"Kịch bản":report if report.exists() else run/"report.txt",
+                                       "Sơ đồ trace":run/"trace.jsonl"})
+    for run in (TARGET/"benchmark").iterdir() if (TARGET/"benchmark").is_dir() else ():
+        entry(run,"benchmark",run.name,{"Benchmark":run/"benchmark.html" if (run/"benchmark.html").exists() else run/"report.json"})
+    for p in TARGET.glob("*.html"):
+        entry(p,"graph",p.stem,{"Sơ đồ":p})
+    rows.sort(key=lambda row:row["timestamp"], reverse=True)
+    return rows,files
+
+
+JAVA = ["java", "-cp", str(TARGET/"classes")+":"+str(TARGET/"dependency/*"), "io.flowproof.Main"]
+RUN_LOCK = threading.Lock()
+
+
+def java_json(args):
+    result = subprocess.run(JAVA + ["web-source", *args], cwd=ROOT, capture_output=True, timeout=300)
+    if result.returncode:
+        raise ValueError(result.stderr.decode(errors="replace")[-1200:])
+    return json.loads(result.stdout)
+
+
+def requests_for(handler, recordings):
+    requests = []
+    for snapshot in sorted((TARGET/"scenario-runs").glob("run-*/*.snapshot.json"),
+                           key=lambda p: p.stat().st_mtime, reverse=True):
+        if not snapshot.resolve().is_relative_to(TARGET.resolve()):
+            continue
+        try:
+            data = json.loads(snapshot.read_bytes())
+            if data["root"] != handler:
+                continue
+            run = snapshot.parent
+            label = data["scenario"].split("/")[-1]
+            report = (run/"report.txt").read_text().splitlines()
+            http = next((line.partition(" actual=")[2] for line in report
+                         if line.startswith(("PASS "+label+" HTTP ", "FAIL "+label+" HTTP "))), "")
+            requests.append(dict(label=label, run=run.name, trace=str(data["trace"]),
+                                 session=data["session"], complete=data["complete"], http=http))
+        except (ValueError, KeyError, OSError):
+            continue
+    for label, recording in recordings.items():
+        for span in recording["spans"]:
+            if span["parent"] == "0" and span["method"] == handler:
+                requests.append(dict(label=label, run=label, trace=span["trace"], session=recording["session"],
+                                     complete=recording["complete"], http="", raw=True))
+    return requests
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        try:
+            if path in ("/api/endpoints", "/api/endpoint-flow"):
+                query = parse_qs(urlsplit(self.path).query)
+                if path == "/api/endpoints":
+                    with self.server.catalog_lock:
+                        catalog = java_json(["--list", str(self.server.module), *self.server.options])
+                        rows = catalog["endpoints"]
+                        signatures = set(catalog["methods"])
+                        for scenario in self.server.scenarios.values():
+                            cfg = json.loads(scenario.read_bytes())
+                            handler = cfg["handler"] + ".handle(com.sun.net.httpserver.HttpExchange)"
+                            row = dict(verb=cfg["method"], path=cfg["path"], handler=handler)
+                            if handler in signatures and row not in rows:
+                                rows.append(row)
+                        self.server.handlers = {r["handler"] for r in rows}
+                    return self.reply(json.dumps(rows).encode(),"application/json")
+                handler = query.get("handler", [""])[0]
+                if handler not in self.server.handlers:
+                    return self.send_error(404,"Unknown endpoint")
+                requests = requests_for(handler, self.server.recordings)
+                if "run" in query:
+                    selected = next((r for r in requests if r["run"] == query["run"][0]
+                                     and r["trace"] == query.get("trace",[""])[0]), None)
+                    if selected is None:
+                        return self.send_error(404)
+                    recording = (self.server.recordings[selected["run"]] if selected.get("raw") else
+                                 java_json([str(TARGET/"scenario-runs"/selected["run"]/"trace.jsonl")]))
+                    if recording["session"] != selected["session"]:
+                        raise ValueError("Session mismatch")
+                    spans = [s for s in recording["spans"] if s["trace"] == selected["trace"]]
+                    return self.reply(json.dumps(spans).encode(),"application/json")
+                flow = java_json([handler,str(self.server.module),*self.server.options])
+                flow["requests"] = requests
+                return self.reply(json.dumps(flow).encode(),"application/json")
+            if path in ("/explorer.js", "/explorer.css", "/tree.js", "/vendor/three.module.min.js", "/vendor/three.core.min.js"):
+                return self.reply((PAGE.parent/path[1:]).read_bytes(),mimetypes.guess_type(path)[0])
+            if path == "/tools":
+                return self.reply(PAGE.read_bytes(),"text/html")
+            if path == "/workflow.js":
+                return self.reply((PAGE.parent/"workflow.js").read_bytes(),"application/javascript")
+            if path == "/api/config":
+                return self.reply(json.dumps({"scenarios":list(self.server.scenarios),
+                                             "module":str(self.server.module)}).encode(),"application/json")
+            if path == "/":
+                return self.reply((PAGE.parent/"explorer.html").read_bytes(),"text/html")
+            rows, files = discover()
+            if path == "/api/runs":
+                return self.reply(json.dumps(rows).encode(),"application/json")
+            file = files.get(path.removeprefix("/report/")) if path.startswith("/report/") else None
+            if not file:
+                return self.send_error(404)
+            if file.suffix == ".jsonl":
+                with tempfile.TemporaryDirectory() as temp:
+                    view = Path(temp)/"trace.html"
+                    result = subprocess.run(["java","-cp",str(TARGET/"classes")+":"+str(TARGET/"dependency/*"),
+                                             "io.flowproof.Main","view",str(file),str(view)],
+                                            capture_output=True,timeout=60)
+                    if result.returncode not in (0,3) or not view.exists():
+                        return self.send_error(422,"Trace unavailable. Build the CLI and check recording.")
+                    return self.reply(view.read_bytes(),"text/html",True)
+            self.reply(file.read_bytes(),mimetypes.guess_type(file.name)[0] or "text/plain",True)
+        except (ValueError,OSError,subprocess.TimeoutExpired) as error:
+            self.send_error(503,str(error))
+
+    def do_POST(self):
+        # Chỉ trang cùng origin được kích hoạt các scenario do người mở server đăng ký.
+        host = f"127.0.0.1:{self.server.server_port}"
+        if (self.headers.get("Host") != host or self.headers.get("Origin") != "http://"+host
+                or self.headers.get_content_type() != "application/json"):
+            return self.send_error(403)
+        try:
+            size = int(self.headers.get("Content-Length","0"))
+            if not 0 < size <= 4096:
+                return self.send_error(400)
+            query = json.loads(self.rfile.read(size))
+            if not isinstance(query,dict):
+                return self.send_error(400)
+            if self.path == "/api/impact":
+                process = subprocess.run(JAVA+["impact",str(self.server.module)],cwd=ROOT,
+                                         capture_output=True,text=True,timeout=180)
+                if process.returncode:
+                    raise ValueError(process.stderr[-1500:])
+                result = {"report":process.stderr}
+            elif self.path == "/api/verify":
+                scenario = self.server.scenarios.get(query.get("scenario"))
+                if scenario is None:
+                    return self.send_error(400,"Unknown scenario")
+                if not RUN_LOCK.acquire(blocking=False):
+                    return self.send_error(409,"Scenario already running")
+                try:
+                    process = subprocess.run(JAVA+["scenario","verify",str(scenario)],cwd=ROOT,
+                                             capture_output=True,text=True,timeout=600)
+                finally:
+                    RUN_LOCK.release()
+                match = re.search(r"artifacts=.*?/(run-[0-9]+)(?:\s|$)",process.stderr)
+                if process.returncode not in (0,1,3) or not match or not (TARGET/"scenario-runs"/match[1]/"report.html").is_file():
+                    raise ValueError(process.stderr[-1500:])
+                result = {"run":"scenario-runs/"+match[1],"exit":process.returncode}
+            else:
+                return self.send_error(404)
+            self.reply(json.dumps(result).encode(),"application/json")
+        except (TypeError, ValueError, OSError, subprocess.TimeoutExpired) as error:
+            self.reply(json.dumps({"error":str(error)}).encode(),"application/json")
+
+    def reply(self, body, mime, isolated=False):
+        self.send_response(200)
+        self.send_header("Content-Type",mime+"; charset=utf-8")
+        self.send_header("Content-Length",str(len(body)))
+        self.send_header("Cache-Control","no-store")
+        self.send_header("X-Content-Type-Options","nosniff")
+        if isolated:
+            self.send_header("Content-Security-Policy","sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port",type=int,default=8765)
+    parser.add_argument("--scenario", type=Path,action="append",help="Trusted local HTTP scenario JSON (repeatable)")
+    parser.add_argument("--module",type=Path,help="Git Maven module for impact analysis")
+    parser.add_argument("--source-root", type=Path, action="append", default=[])
+    parser.add_argument("--classpath-file", type=Path)
+    parser.add_argument("--trace", type=Path, action="append", default=[], help="Local recording (.jsonl), repeatable")
+    args = parser.parse_args()
+    with ThreadingHTTPServer(("127.0.0.1",args.port),Handler) as server:
+        server.module = (args.module or ROOT/"demo").resolve(strict=True)
+        server.recordings = {}
+        for path in args.trace:
+            path = path.resolve(strict=True)
+            server.recordings[str(path)] = java_json([str(path)])
+        server.handlers = set()
+        server.catalog_lock = threading.Lock()
+        server.options = []
+        for source in args.source_root + ([] if args.module else [ROOT/"demo/scenarios/src"]):
+            server.options.extend(["--source-root", str(source.resolve(strict=True))])
+        if args.classpath_file:
+            server.options.extend(["--classpath-file", str(args.classpath_file.resolve(strict=True))])
+        server.scenarios = {}
+        for file in args.scenario or [ROOT/"demo/scenarios/recursive.json"]:
+            file = file.resolve(strict=True)
+            name = json.loads(file.read_text())["name"]
+            if name in server.scenarios:
+                parser.error("duplicate scenario name: "+name)
+            server.scenarios[name] = file
+        print(f"FlowProof · http://127.0.0.1:{server.server_port}",flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass

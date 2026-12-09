@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Render one Alert benchmark run; retain each comparison before its cache changes."""
+import argparse
+import gzip
+import html
+import json
+import re
+from pathlib import Path
+
+STAGES = {"cold":"Dựng lần đầu", "unchanged":"Source giữ nguyên", "body":"Sửa thân method",
+          "body-clean":"Quét sạch sau sửa thân", "signature":"Đổi chữ ký", "signature-clean":"Quét sạch sau đổi chữ ký"}
+CATEGORIES = {"calls":"Cạnh gọi", "flowSteps":"Luồng và vị trí source", "methods":"Khai báo method",
+              "implementations":"Implementation", "diagnostics":"Cảnh báo", "endpoints":"Endpoint"}
+
+
+def compare(run, stage):
+    def load(folder):
+        files = list(folder.glob("*.json.gz"))
+        if len(files) != 1:
+            raise ValueError(f"Cần đúng một chỉ mục trong {folder}")
+        with gzip.open(files[0]) as stream:
+            return json.load(stream)
+    left, right = load(run/"cache"), load(run/("clean-"+stage))
+    if left["fingerprint"] != right["fingerprint"]:
+        raise ValueError("Hai index khác phiên bản source hoặc dependency")
+    a, b = left["report"], right["report"]
+    differences = sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))
+    result = {"status":"DIFF" if differences else "PASS", "fields":differences}
+    (run/(stage+"-comparison.json")).write_text(json.dumps(result))
+    return result
+
+
+def measure(path):
+    if not path.exists():
+        return {}
+    text = path.read_text(errors="replace")
+    index = re.search(r"Index (HIT|UPDATED|BUILT).*?(?:verify\+load|verify\+build\+save)=(\d+) ms",text)
+    if not index:
+        return {}
+    methods = re.search(r"methods reused=(\d+) resolved=(\d+)",text)
+    query = re.search(r"Graph query\+render: (\d+) ms",text)
+    return dict(state=index[1], ms=int(index[2]), reused=methods[1] if methods else "—",
+                resolved=methods[2] if methods else "—", query=query[1] if query else "—")
+
+
+def render(run):
+    data = {k:measure(run/(k+".log")) for k in STAGES}
+    panels = []
+    for k in ("body","signature"):
+        path = run/(k+"-comparison.json")
+        result = json.loads(path.read_text()) if path.exists() else {"status":"Chưa đối chiếu","fields":[]}
+        label = html.escape(result["status"])
+        problems = ", ".join(html.escape(CATEGORIES.get(f,f)) for f in result["fields"])
+        left,right = data[k], data[k+"-clean"]
+        heading = STAGES[k]
+        speed = ""
+        if left and right and left["ms"]:
+            speed = f'<p>Quét sạch / cập nhật <b>{right["ms"]/left["ms"]:.2f}×</b></p>'
+        bars = []
+        for name,item in [("Dùng chỉ mục cũ",left),("Quét sạch",right)]:
+            width = 100*item["ms"]/max(left.get("ms",0),right.get("ms",0),1) if item else 0
+            value = f'{item["ms"]/1000:.2f} s' if item else "Chờ số liệu"
+            bars.append(f'<div class="line"><span>{name}</span><strong>{value}</strong></div><div class="track"><i style="width:{width:.2f}%"></i></div>')
+        panels.append(f'<article><div class="line"><h2>{heading}</h2><b class="badge {label if label in ("PASS","DIFF") else ""}">{label}</b></div>{"".join(bars)}{speed}<p>{problems}</p></article>')
+    rows = []
+    for key,title in STAGES.items():
+        item = data[key]
+        values = [title,item.get("state","Chưa có số liệu"),item.get("ms","—"),item.get("reused","—"),item.get("resolved","—"),item.get("query","—")]
+        rows.append('<tr>'+''.join(f'<td>{v}</td>' for v in values)+'</tr>')
+    page = '''<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FlowProof · Benchmark chỉ mục</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f8;color:#18293c;font:16px/1.55 system-ui,sans-serif}header,main{max-width:1200px;margin:auto;padding:20px 4vw}header{font-size:22px;font-weight:750;border-bottom:1px solid #c9d4df}h1{font-size:clamp(32px,5vw,55px);letter-spacing:-.05em;margin:14px 0 0}h2{font-size:21px;margin:0}p{color:#475c70}.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}article,section{background:white;border:1px solid #ccd6df;border-radius:15px;padding:22px}.line{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}.track{height:9px;background:#e9edf2;border-radius:8px;margin-bottom:16px}.track i{display:block;height:100%;border-radius:inherit;background:#6855ac}.track:nth-of-type(5) i{background:#597288}.badge{padding:4px 10px;background:#ecf0f3;border-radius:9px;font-size:14px}.PASS{background:#daf2e6;color:#125438}.DIFF{background:#ffe2dc;color:#943620}section{margin-top:20px;overflow:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:10px;border-bottom:1px solid #dce3e8}th{font-size:13px}code{overflow-wrap:anywhere}@media(max-width:740px){.grid{grid-template-columns:1fr}}
+</style><header>FlowProof</header><main><h1>Hiệu năng chỉ mục</h1><p>Alert API · <code>POST /api/v2/report/create</code></p><div class="grid">'''
+    page += ''.join(panels)+'</div><section><h2>Các lượt đo</h2><table><thead><tr>'
+    page += ''.join(f'<th>{s}</th>' for s in ["Tình huống","Chỉ mục","Thời gian index (ms)","Dùng lại","Phân giải lại","Truy vấn (ms)"])
+    page += '</tr></thead><tbody>'+''.join(rows)+'</tbody></table></section><p>PASS khi tất cả trường trong báo cáo phân tích khớp với quét sạch trên cùng input.</p></main></html>'
+    path = run/"benchmark.html"
+    tmp = path.with_suffix(".html.tmp")
+    tmp.write_text(page,encoding="utf-8")
+    tmp.replace(path)
+    print(path)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("run",type=Path)
+    parser.add_argument("--compare",choices=["body","signature"])
+    args = parser.parse_args()
+    result = compare(args.run,args.compare) if args.compare else None
+    render(args.run)
+    if result:
+        print(result["status"], *result["fields"])
+        raise SystemExit(int(result["status"] != "PASS"))

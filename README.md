@@ -570,3 +570,68 @@ lời gọi. Log query gồm tạo graph tra cứu, render và ghi log. Cảnh b
 tích hiện tính trên toàn module; đặc biệt, số call chưa phân giải của lệnh
 callers là tổng toàn chỉ mục. Khi thay đổi logic phân tích hoặc định dạng
 serialization, tăng phiên bản index trong ProjectIndex trước khi phát hành.
+
+Benchmark Alert tạo file `benchmark.html` trong thư mục run. Hai thẻ đối chiếu
+từng kiểu sửa với lần quét sạch cùng input. Mở file bằng trình duyệt, hoặc
+chạy `scripts/benchmark-report <thư-mục-run>` để dựng lại từ log và kết quả
+đối chiếu đã lưu. Run cũ thiếu bằng chứng được ghi “Chưa đối chiếu”.
+
+### Trang chủ web local
+
+Build CLI và mở trang chủ:
+
+```bash
+mvn -q compile dependency:copy-dependencies -DincludeScope=runtime
+./scripts/flowproof-web --port 8766
+```
+
+Mở `http://127.0.0.1:8766/`, tìm `/recursive` trong module demo, chọn endpoint
+rồi chọn case đã ghi. Trang ghép snapshot của scenario theo chữ ký handler.
+Có thể thêm recording local với `--trace /path/to/trace.jsonl`.
+Bấm một bước để xem caller, biểu thức, điều kiện và dòng source. Màu của
+cạnh quan sát dựa trên span cha/con. Nhãn “Khớp mã HTTP ghi nhận” đối chiếu
+mã trả về với phép gán trong source, chưa xác nhận dòng bytecode đã chạy.
+
+Để đọc Alert, dùng classpath compile của module và source Kafka:
+
+```bash
+ALERT=/home/hiubeo/Documents/alert/alert-api
+./scripts/flowproof-web --port 8766 --module "$ALERT/alert-api" \
+  --source-root "$ALERT/alert-kafka/src/main/java" \
+  --classpath-file /tmp/flowproof-alert-index-cp.txt
+```
+
+Tìm `report/create`. Server chỉ đọc source và JAR khi lập chỉ mục.
+Mục **Kịch bản, baseline & benchmark** mở danh mục tại `/tools`.
+Chọn Kịch bản để xem báo cáo của run, hoặc Sơ đồ trace để mở cây ghi nhận trong
+cùng recording. Run cũ dùng report.txt nếu chưa có report.html. Benchmark
+chưa có HTML mở dữ liệu JSON nếu có. Bấm Back của trình duyệt để chọn run khác.
+Server chỉ lắng nghe loopback. Dùng Ctrl+C khi chạy trong terminal để dừng.
+
+Trong danh mục công cụ, chọn **Phân tích request** trên một run có report.html để đổi
+case, mở từng span đệ quy và đối chiếu HTTP, body và method ngay cùng màn hình.
+Với run chỉ còn report.txt, trang chủ hiển thị báo cáo văn bản.
+
+### Web · Từ Git diff đến kiểm chứng request
+
+```bash
+./scripts/flowproof-web --port 8767 --module /path/to/maven-module --scenario /path/to/trusted-scenario.json
+```
+
+Chạy từ root FlowProof sau khi build CLI, agent và classes của fixture. Có thể
+lặp --scenario cho nhiều fixture có tên khác nhau. Mặc định module là demo kèm source fixture,
+scenario là demo/scenarios/recursive.json. Server dùng bản classes đã biên dịch
+của scenario; sau khi sửa Java cần build lại classes trước khi chạy verify.
+
+Trong danh mục công cụ, chọn run và baseline rồi bấm **So sánh**. Mở từng case để xem
+HTTP/body, số lần gọi, cạnh, exception, branch và thứ tự entry trước/sau.
+Case mới, case thiếu và recording thiếu bằng chứng có nhãn riêng. Hai run phải
+cùng tên scenario và route; người dùng kiểm tra đầu vào và môi trường tương đương.
+Số đếm nhánh dùng định danh bytecode, có thể thay đổi khi biên dịch lại.
+
+**Xem ảnh hưởng Git** đối chiếu module đã cấu hình với HEAD, hiển thị caller
+và endpoint tiềm năng. Bấm method để xem case trong run hiện tại từng ghi
+nhận chữ ký đó. **Chạy kịch bản** chạy một cấu hình local đã đăng ký và mở
+báo cáo mới. Quay lại lịch sử để so sánh; baseline mặc định sau khi chạy là
+run được chọn ngay trước đó. Danh sách diff dùng báo cáo HTML có dữ liệu cấu
+trúc. Các báo cáo văn bản cũ vẫn mở được qua lịch sử.

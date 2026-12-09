@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+alert=${1:-/home/hiubeo/Documents/alert/alert-api/alert-api}
+classpath=${2:-/tmp/flowproof-alert-index-cp.txt}
+[[ -s "$classpath" ]] || mvn -q -f "$alert/pom.xml" dependency:build-classpath "-Dmdep.outputFile=$classpath" -DincludeScope=compile
+mkdir -p target/benchmark
+run=$(mktemp -d "$PWD/target/benchmark/alert-index-XXXXXX")
+mkdir -p "$run/module/src/main"
+cp -R "$alert/src/main/java" "$run/module/src/main/"
+echo "Logs: $run"
+trap 'scripts/benchmark-report "$run"' EXIT
+file="$run/module/src/main/java/vn/alert/api/wio/restv2/ReportController.java"
+query() {
+    local stage=$1 cache=$2
+    echo "=== $stage ==="
+    java -Xmx2g "-Dflowproof.cache=$run/$cache" -cp 'target/classes:target/dependency/*' \
+        io.flowproof.Main flow "$run/module" 'POST /api/v2/report/create' --depth 2 \
+        --classpath-file "$classpath" >"$run/$stage.log" 2>&1 || { tail -20 "$run/$stage.log"; return 1; }
+    grep -E 'Index (HIT|BUILT|UPDATED)|Graph query\+render' "$run/$stage.log"
+}
+edit() {
+    python3 - "$file" "$1" "$2" <<'PY'
+from pathlib import Path
+import sys
+p, old, new = Path(sys.argv[1]), *sys.argv[2:]
+s = p.read_text()
+if s.count(old) != 1:
+    raise SystemExit("Source differs from expected fixture; stopping before edit")
+p.write_text(s.replace(old, new))
+PY
+}
+query cold cache
+query unchanged cache
+grep -q 'Index HIT' "$run/unchanged.log"
+edit 'return reportService.createReport(userId, request)' 'if (request == null) return null; return reportService.createReport(userId, request)'
+query body cache
+grep -q 'Index UPDATED' "$run/body.log"
+query body-clean clean-body
+scripts/benchmark-report "$run" --compare body
+edit 'createReport(@RequestBody' 'createReport(String benchmarkTag, @RequestBody'
+query signature cache
+grep -q 'Index BUILT' "$run/signature.log"
+query signature-clean clean-signature
+scripts/benchmark-report "$run" --compare signature

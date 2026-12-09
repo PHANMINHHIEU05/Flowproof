@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Khám phá API · FlowProof</title><link rel="stylesheet" href="/explorer.css">
+<header><strong>FlowProof</strong><a href="/tools">Kịch bản, baseline &amp; benchmark ↗</a></header>
+<main><button id="choose" hidden>Đổi API</button><div id="finder"><h1>Bạn muốn tìm hiểu API nào?</h1>
+<label for="search">Tìm theo HTTP method, đường dẫn hoặc controller</label>
+<input type="search" id="search" placeholder="Ví dụ: report/create" autocomplete="off">
+<div id="results" aria-label="Endpoint"></div></div><p id="notice" role="status">Đang lập chỉ mục source…</p>
+<section id="view" hidden><h2 id="route"></h2><code id="handler"></code>
+<div class="bar"><label>Xem một request đã ghi <select id="requests"></select></label>
+<label><input type="checkbox" id="technical"> Hiện bước kỹ thuật</label></div>
+<p id="mode" role="status"></p>
+<div class="layout"><section><h3>Luồng xử lý</h3><div id="sceneTools" hidden><button id="toggleTree">Xem dạng chữ</button> <button id="centerTree">Về nút đang chọn</button> <label>Góc xoay <input id="angle" type="range" min="-28" max="28" value="12"></label></div><div id="scene" hidden aria-label="Cây xử lý 3D"></div><div id="graph"></div></section>
+<aside><h3>Bằng chứng của bước</h3><div id="detail">Chọn một bước trên sơ đồ để xem dòng code và điều kiện.</div>
+<hr><button id="impact">Kiểm tra ảnh hưởng Git tới API</button><pre id="changes"></pre>
+<a id="report" hidden>Xem báo cáo và lỗi của request ↗</a></aside></div></section></main>
+<script src="/explorer.js" defer></script><script type="module" src="/tree.js"></script></html>

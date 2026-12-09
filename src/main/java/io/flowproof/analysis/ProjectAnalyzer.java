@@ -323,7 +323,15 @@ public final class ProjectAnalyzer {
             String parameters = method.resolve().getSignature();
             for (var ancestor : ancestors) {
                 if (!ancestor.getTypeDeclaration().orElseThrow().isInterface()) continue;
-                for (var inherited : ancestor.getDeclaredMethods()) {
+                java.util.Set<com.github.javaparser.resolution.MethodUsage> inheritedMethods;
+                try {
+                    inheritedMethods = ancestor.getDeclaredMethods();
+                } catch (RuntimeException failure) {
+                    problems.add(ancestor.getQualifiedName() + ": không đọc được tập method ("
+                            + failure.getClass().getSimpleName() + ")");
+                    continue;
+                }
+                for (var inherited : inheritedMethods) {
                     var declaration = inherited.getDeclaration();
                     if (!declaration.getName().equals(method.getNameAsString()) || declaration.isStatic()) continue;
                     try {

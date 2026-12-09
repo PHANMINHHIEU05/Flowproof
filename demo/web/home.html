@@ -1,0 +1,85 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FlowProof · Không gian phân tích</title>
+<style>
+:root{--ink:#20333c;--mute:#566c76;--green:#006858;--line:#cddbd7;--surface:#fff;--shadow:0 6px 24px #29463c0a;color-scheme:light}*{box-sizing:border-box}body{margin:0;background:#f5f7f4;color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif}header{background:white;border-bottom:1px solid var(--line)}.bar,main{max-width:1260px;margin:auto;padding:0 clamp(18px,5vw,72px)}.bar{height:68px;display:flex;align-items:center;gap:12px}.logo{width:29px;height:29px;border:7px solid #168373;transform:rotate(-12deg);border-radius:8px;box-shadow:3px 3px #a3e0c8}.brand{font-size:23px;letter-spacing:-1.3px}.local{margin-left:auto;color:var(--green);font:13px monospace}.hero{position:relative;isolation:isolate;overflow:hidden;background:linear-gradient(115deg,#f4fbef,#d9f2df 66%,#cee7df);border:1px solid #bad7c8;border-radius:22px;margin:30px 0 26px;padding:clamp(24px,4vw,48px);min-height:215px}.hero h1{font-size:clamp(33px,4.4vw,61px);line-height:1.1;letter-spacing:-.06em;margin:8px 0 15px}.hero p{max-width:59%;margin:0;color:#34564c}.scene{position:absolute;inset:0 0 0 auto;width:34%;z-index:-1;background-image:radial-gradient(#77af9d 1px,transparent 1px);background-size:17px 17px}.stack{position:absolute;top:16%;left:27%;width:42%;aspect-ratio:1;transform:rotate(-34deg) skew(19deg,12deg) scaleY(.66)}.stack i{position:absolute;inset:6%;border-radius:18%;background:linear-gradient(130deg,#e7fff4,#92cbb6);border:2px solid #69a893;box-shadow:-5px 7px #73a995,-10px 14px 20px #30685235;animation:arrive .5s ease-out both}.stack i:nth-child(2){inset:-10% -4% 22% 16%;background:#c7e8d8;animation-delay:.06s}.stack i:last-child{inset:-26% -14% 38% 26%;background:linear-gradient(135deg,#f3fff7,#abdccc);animation-delay:.12s}.stack i:last-child:after{content:'';position:absolute;inset:30%;border:8px solid #388f79;border-radius:22%}@keyframes arrive{from{opacity:0;translate:0 12px}to{opacity:1;translate:0 0}}.head,.tools,.item,.actions{display:flex;align-items:center;gap:10px}.head{justify-content:space-between}.head h2{letter-spacing:-.04em;font-size:27px;margin:0}.tools{flex-wrap:wrap;margin:16px 0}.tabs{display:flex;flex-wrap:wrap;gap:3px;background:#e9eeea;border-radius:10px;padding:4px}button,input,a{font:inherit}button,a{cursor:pointer}button{background:white;color:var(--ink);border:1px solid var(--line);padding:8px 13px;border-radius:8px}.tabs button{background:transparent;border:0;font-size:14px}.tabs button[aria-pressed=true]{background:#fff;color:var(--green);box-shadow:0 1px 5px #19372d22}input{margin-left:auto;padding:9px 12px;border:1px solid var(--line);border-radius:9px;max-width:100%}.list{background:white;border:1px solid var(--line);border-radius:16px;overflow:hidden;box-shadow:var(--shadow);margin-bottom:40px}.item{padding:15px 18px;flex-wrap:wrap;border-bottom:1px solid #e4ebe7}.item:last-child{border-bottom:0}.item:hover{background:#f8fcfa}.symbol{width:42px;height:42px;display:grid;place-items:center;border-radius:12px;background:#dcf2e8;color:#106849;font:700 20px monospace}.graph .symbol{color:#665295;background:#eee8f6}.benchmark .symbol{background:#fff0d8;color:#8b5c14}.details{flex:1;min-width:145px}.details strong{display:block;overflow-wrap:anywhere}.details small{color:var(--mute)}.actions{flex-wrap:wrap}.actions a{color:var(--green);background:#f3f9f6;border:1px solid #cde4da;padding:7px 12px;border-radius:8px;text-decoration:none;font-size:14px;font-weight:600}.actions a:hover{background:#d9eee3}a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #8a69ba;outline-offset:2px}.empty{padding:18px;color:var(--mute)}@media(max-width:650px){.bar{height:56px}.hero{min-height:unset;margin-top:18px}.hero h1,.hero p{max-width:78%}.scene{width:22%}.stack{top:44%}.tools input{width:100%}.actions{flex-basis:100%}.item{gap:8px}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+
+[hidden]{display:none!important}.inspect{padding:26px 0}.inspect h1{font-size:clamp(26px,4vw,42px);letter-spacing:-.05em;margin:12px 0 4px}.inspect h2{font-size:17px;margin:0 0 14px}.workspace{display:grid;grid-template-columns:minmax(170px,.8fr) minmax(240px,1.6fr) minmax(220px,1fr);gap:14px;margin-top:20px}.pane{background:white;border:1px solid var(--line);border-radius:14px;padding:18px;min-width:0;overflow-wrap:anywhere}.canvas{background:#f7faf8 radial-gradient(#cbd8cf 1px,transparent 1px) 0 0/16px 16px}.casechoice,.node{display:block;text-align:left;width:100%;margin:8px 0;box-shadow:0 2px 0 #cfdbd5}.pane small{display:block;color:var(--mute)}button[aria-pressed=true]{background:#dff4ea;border-color:#348979}.node{border-left:4px solid #8870b1}.node[aria-pressed=true]{border-left-color:#086a55}.chain{animation:arrive .2s ease-out}.turn{color:#54786a;margin:0 0 0 20px}.result{font-weight:700}.reader{white-space:pre-wrap;overflow-wrap:anywhere}.inspect details summary{cursor:pointer;color:var(--green);padding:5px}.evidence p{border-top:1px solid var(--line);padding-top:9px}.evidence code{white-space:pre-wrap}.actions .primary{background:var(--green);color:white}.fail{color:#913323}.pass{color:var(--green)}@media(max-width:850px){.workspace{grid-template-columns:1fr}.pane{padding:14px}}
+.flowwork{margin:0 0 25px}.controls{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin:12px 0}.controls label{display:grid;font-size:14px;color:var(--mute)}.controls select{max-width:100%;padding:9px;border:1px solid var(--line);border-radius:8px;color:var(--ink);background:white}.controls button:first-of-type{background:var(--green);color:white}.flowwork pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;background:#f5f8f5}.flowwork details{margin:8px 0;border-top:1px solid var(--line);padding:8px}.flowwork summary{cursor:pointer;font-weight:600}
+</style><header><div class="bar"><i class="logo" aria-hidden="true"></i><a class="brand" href="/">FlowProof</a><span class="local">● Local workspace</span></div></header>
+<main><div id="catalog"><section class="hero"><div class="scene" aria-hidden="true"><div class="stack"><i></i><i></i><i></i></div></div><h1>Không gian phân tích</h1><p>Chọn lần chạy để xem kết quả HTTP, lần theo từng lời gọi method hoặc đối chiếu hiệu năng.</p></section>
+<section class="pane flowwork"><h2>Từ thay đổi đến kiểm chứng</h2>
+<div class="controls"><label>Kịch bản local<select id="scenarioChoice"></select></label><button id="runScenario">Chạy kịch bản</button></div>
+<div class="controls"><label>Run hiện tại<select id="currentRun"></select></label><label>Baseline<select id="baseRun"></select></label><button id="compareRuns">So sánh</button><button id="impactRun">Xem ảnh hưởng Git</button></div>
+<p id="workflowStatus" role="status"></p><div id="workflowResult"></div></section><div class="head"><h2>Lịch sử lần chạy</h2><button id="refresh">↻ Làm mới</button></div><div class="tools"><nav class="tabs" id="tabs" aria-label="Loại báo cáo"></nav><input id="search" type="search" placeholder="Tìm theo tên hoặc ngày…" aria-label="Tìm lần chạy"></div><div class="list" id="list" aria-live="polite"></div></div><section id="inspector" class="inspect" hidden><button id="back">← Lịch sử lần chạy</button><h1 id="runName"></h1><small id="runInfo"></small><div class="workspace"><nav class="pane"><h2>Trường hợp</h2><div id="choices"></div></nav><section class="pane canvas"><h2 id="caseTitle">Luồng thực thi</h2><div id="chain" class="chain"></div></section><aside class="pane evidence" aria-live="polite"><h2>Bằng chứng</h2><div id="proof"></div></aside></div></section></main>
+<script>
+const labels={all:'Tất cả',scenario:'Kịch bản',graph:'Sơ đồ',benchmark:'Benchmark'},glyph={scenario:'⇄',graph:'⑂',benchmark:'▥'};
+const $=id=>document.getElementById(id);
+const element=(tag,text,cls)=>{const n=document.createElement(tag);n.textContent=text??'';if(cls)n.className=cls;return n};
+let rows=[],category='all';
+function render(){
+ for(const b of $('tabs').children)b.setAttribute('aria-pressed',String(b.value===category));
+ const search=$('search').value.toLocaleLowerCase().trim();
+ const filtered=rows.filter(r=>(category==='all'||r.category===category)&&[r.title,r.date,r.key].join(' ').toLocaleLowerCase().includes(search));
+ $('list').replaceChildren();
+ for(const r of filtered){const item=element('article','','item '+r.category),icon=element('span',glyph[r.category],'symbol');icon.ariaHidden='true';
+ const info=element('div','','details');info.append(element('strong',r.title),element('small',labels[r.category]+' · '+r.date));
+ const actions=element('div','','actions');
+ const report=r.actions.find(a=>a.label==='Kịch bản');
+ if(report){const open=element('button','Phân tích request','primary');open.onclick=()=>inspect(r,report.url,open);actions.append(open)}
+ for(const action of r.actions){const a=element('a',action.label+' ↗');a.href=action.url;a.setAttribute('aria-label',action.label+' · '+r.title);actions.append(a)}
+ item.append(icon,info,actions);$('list').append(item)}
+ if(!filtered.length)$('list').append(element('p','Chưa có kết quả phù hợp.','empty'));
+}
+let generation=0, opener;
+$('back').onclick=()=>{generation++;$('inspector').hidden=true;$('catalog').hidden=false;opener?.focus()};
+async function inspect(run,url,button){
+ const ticket=++generation;opener=button;$('catalog').hidden=true;$('inspector').hidden=false;$('back').focus();
+ $('runName').textContent=run.title;$('runInfo').textContent=run.date;
+ for(const id of ['choices','chain','proof'])$(id).replaceChildren();
+ $('caseTitle').textContent='Luồng thực thi';$('chain').textContent='Đang đọc báo cáo…';
+ try{
+  const response=await fetch(url);if(!response.ok)throw Error();
+  const html=await response.text();if(ticket!==generation)return;
+  // Chỉ giải mã payload dữ liệu. Không chạy script từ artifact.
+  const match=html.match(/atob\('([A-Za-z0-9+/=]+)'\)/);
+  if(!match){$('chain').replaceChildren(element('pre',html,'reader'));$('caseTitle').textContent='Báo cáo văn bản';$('proof').textContent='Run cũ chưa lưu dữ liệu giao diện theo case.';return}
+  const d=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(match[1]),c=>c.charCodeAt(0))));
+  $('runName').textContent=d.name;$('runInfo').textContent=run.title+' · '+run.date+' · '+d.route;
+  for(const c of d.cases){const b=element('button',c.id,'casechoice');b.append(element('small',c.status+' · '+(c.response.status?'HTTP '+c.response.status:'Lỗi request')));b.onclick=()=>showCase(d,c,b);$('choices').append(b)}
+  $('choices').firstElementChild?.click();
+ }catch{if(ticket===generation)$('chain').textContent='Không đọc được dữ liệu phân tích của run.'}
+}
+function showCase(d,c,choice){
+ for(const b of $('choices').children)b.setAttribute('aria-pressed',String(b===choice));
+ $('caseTitle').textContent=c.id+' · '+c.status;
+ const chain=$('chain'),proof=$('proof');chain.replaceChildren();let active;
+ function evidence(title,lines,b){
+  active?.setAttribute('aria-pressed','false');active=b;b.setAttribute('aria-pressed','true');
+  proof.replaceChildren(element('strong',title));
+  for(const [label,value] of lines){const p=element('p');p.append(element('small',label),element('code',String(value??'—')));proof.append(p)}
+ }
+ function node(parent,title,caption,lines){
+  const b=element('button',title,'node');b.append(element('small',caption));b.onclick=()=>evidence(title,lines,b);parent.append(b);return b
+ }
+ const spans=d.spans.filter(s=>s.trace===c.trace);
+ node(chain,d.route,'Request',[['Case',c.id],['Trace',c.trace]]);
+ for(let i=0;i<spans.length;){
+  const start=i,s=spans[i++];while(i<spans.length&&spans[i].parent===spans[i-1].id&&spans[i].method===s.method)i++;
+  const count=i-start,name=s.method.split('(')[0].split('.').at(-1)+'()';
+  chain.append(element('p','↓','turn'));
+  const lines=[['Chữ ký',s.method],['Span đầu',s.id],['Span cha',s.parent],['Số lượt trong nhóm',count]];
+  if(s.exception)lines.push(['Exception',s.exception]);
+  node(chain,name+(count>1?' ×'+count:''),s.parent==='0'?'Handler · span '+s.id:'Gọi từ span '+s.parent,lines);
+  if(count>1){const detail=element('details');detail.append(element('summary','Mở '+count+' lần gọi đệ quy'));chain.append(detail);
+   const group=spans.slice(start,i);detail.ontoggle=()=>{if(detail.open&&detail.children.length===1)for(const v of group)node(detail,'Span #'+v.id,'Cha #'+v.parent,[['Method',v.method],['Span cha',v.parent],['Thời gian (ms)',v.duration==null?'Thiếu exit':(v.duration/1e6).toFixed(3)],['Exception',v.exception]])}}
+ }
+ if(!spans.length)chain.append(element('p','Chưa ghép được span của request.'));
+ chain.append(element('p','↓','turn'));
+ const checks=[['Case',c.status],['HTTP mong đợi → thực tế',c.expectedStatus+' → '+(c.response.status||'—')],['Body mong đợi',c.expectedBody],['Body thực tế',c.response.error??c.response.body]];
+ for(const [m,n] of Object.entries(c.expectedMethods))checks.push([m+' · mong đợi → quan sát',n+' → '+(c.counts?(c.counts['METHOD '+m]||0):'chưa xác định')]);
+ checks.push(['Trace',c.trace??'chưa xác định'],['Recording',d.complete?'Đủ sự kiện cùng thread':'Thiếu sự kiện']);
+ node(chain,c.response.status?'HTTP '+c.response.status:'Lỗi request','Response · '+c.status,checks).click();
+}
+async function load(){try{const res=await fetch('/api/runs');if(!res.ok)throw Error();rows=await res.json();render();window.refreshChoices?.()}catch{$('list').textContent='Không tải được danh sách. Hãy kiểm tra server local rồi làm mới.'}}
+for(const [k,v] of Object.entries(labels)){const b=element('button',v);b.value=k;b.onclick=()=>{category=k;render()};$('tabs').append(b)}
+$('search').oninput=render;$('refresh').onclick=load;load();
+</script><script src="/workflow.js"></script></html>
