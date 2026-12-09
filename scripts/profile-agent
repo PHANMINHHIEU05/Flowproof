@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p target/profile
+run=$(mktemp -d "$PWD/target/profile/run-XXXXXX")
+echo "$run"
+mkdir "$run/classes"
+javac --release 11 -g -d "$run/classes" demo/benchmark/*.java
+agent=agent/target/flowproof-agent.jar
+sha256sum "$agent" > "$run/agent.sha256"
+java -version 2> "$run/java.txt"
+java -Xms128m -Xmx256m "-XX:StartFlightRecording=settings=profile,filename=$run/agent.jfr,dumponexit=true" \
+  "-javaagent:$agent=include=benchmark.work;branches=true;capacity=100000;maxEvents=100000;output=$run/trace.jsonl" \
+  -cp "$run/classes" benchmark.Driver 29 > "$run/jvm.log" 2>&1
+jfr summary "$run/agent.jfr" > "$run/summary.txt"
+jfr print --json --events jdk.ObjectAllocationSample,jdk.ExecutionSample "$run/agent.jfr" > "$run/samples.json"
+python3 - "$run" <<'PY'
+from collections import Counter
+import json, sys
+from pathlib import Path
+run = Path(sys.argv[1])
+with (run / "trace.jsonl").open() as file:
+    counts = Counter()
+    for line in file:
+        row = json.loads(line)
+        counts[row["type"]] += 1
+if (counts != Counter(session=1, enter=30000, branch=30000, exit=30000, summary=1)
+        or row["type"] != "summary" or row["attempted"] != 90000 or row["written"] != 90000
+        or any(row[k] for k in ("dropped","activeSpans","errors","depthSkipped"))):
+    sys.exit(f"Incomplete profile workload: {counts}, {row}")
+weights, cpu = Counter(), Counter()
+for event in json.loads((run / "samples.json").read_text())["recording"]["events"]:
+    values = event["values"]
+    frames = (values.get("stackTrace") or {}).get("frames", [])
+    for frame in frames:
+        method = frame["method"]
+        owner = method["type"]["name"].replace("/", ".")
+        if owner.startswith("io.flowproof.agent.") and not owner.startswith("io.flowproof.agent.shaded."):
+            key = owner + "." + method["name"]
+            if event["type"] == "jdk.ObjectAllocationSample":
+                weights[key] += values["weight"]
+            else:
+                cpu[key] += 1
+            break
+report = dict(events=dict(counts), estimated_allocation_bytes=dict(weights.most_common()), cpu_samples=dict(cpu.most_common()))
+(run / "profile.json").write_text(json.dumps(report, indent=2) + "\n")
+print(json.dumps(report, indent=2))
+PY

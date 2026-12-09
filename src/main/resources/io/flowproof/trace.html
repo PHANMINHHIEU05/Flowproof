@@ -1,0 +1,45 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FlowProof · Luồng thực thi</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7f4;color:#18332c;font:16px/1.5 "Segoe UI",sans-serif}header{background:#18332c;color:white;padding:15px 5vw;font-size:21px;font-weight:700}main{max-width:1080px;margin:auto;padding:32px 5vw}h1{font-size:clamp(30px,5vw,48px);letter-spacing:-.04em;margin:0}label,summary{cursor:pointer}select{font:inherit;max-width:100%;padding:8px;border:1px solid #9ab2a7;border-radius:7px}nav{margin:22px 0}section{overflow:auto;background:white;padding:24px;border:1px solid #cbd9d2;border-radius:14px}details details{margin-left:18px;border-left:2px solid #91b5a5;padding-left:15px}summary{padding:9px;color:#174938;font-weight:600;overflow-wrap:anywhere}summary:hover,summary:focus-visible{background:#edf5ef}small,p{color:#426055}small{margin-left:10px;font-weight:400}article{padding:0 0 10px 22px;font:13px/1.6 monospace;overflow-wrap:anywhere}.error{color:#942a22}footer{font:12px monospace;color:#567365;margin-top:18px;overflow-wrap:anywhere}
+</style><header>FlowProof</header><main><h1>Luồng thực thi</h1><p id="state"></p><nav><label for="trace">Chọn trace </label><select id="trace"></select></nav><section id="tree" aria-label="Sơ đồ gọi method"></section><footer id="session"></footer></main>
+<script>
+const data=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('__DATA__'),c=>c.charCodeAt(0))));
+const groups=new Map(), select=document.querySelector('#trace'), tree=document.querySelector('#tree');
+for(const node of data.nodes){
+  if(!groups.has(node.trace)) groups.set(node.trace,[]);
+  groups.get(node.trace).push(node);
+}
+for(const [id,nodes] of groups) select.add(new Option('#'+id+' · '+nodes[0].thread+' · '+nodes.length+' lần gọi',id));
+document.querySelector('#session').textContent='Session '+data.session;
+document.querySelector('#state').textContent=(data.complete?'Đủ sự kiện trong phạm vi cùng thread':'Trace thiếu dữ liệu · '+data.problems.slice(0,3).join(' · '))+' · '+groups.size+' trace';
+function render(){
+  tree.replaceChildren();
+  const nodes=groups.get(select.value)||[], children=new Map(),ids=new Set(nodes.map(n=>n.id));
+  for(const n of nodes){
+    const parent=ids.has(n.parent)&&BigInt(n.parent)<BigInt(n.id)?n.parent:'0';
+    if(!children.has(parent)) children.set(parent,[]);
+    children.get(parent).push(n);
+  }
+  function draw(n,depth){
+    const box=document.createElement('details'), title=document.createElement('summary'), meta=document.createElement('small');
+    title.textContent=n.method.split('(')[0].split('.').slice(-2).join('.')+'()';
+    meta.textContent=(n.duration==null?'thiếu exit':(n.duration/1e6).toFixed(3)+' ms')+(n.exception?' · exception':'');
+    if(n.exception) meta.className='error';
+    title.append(meta);box.append(title);
+    function fill(){
+      if(box.children.length>1)return;
+      const info=document.createElement('article');
+      info.textContent=n.method+' · span '+n.id+' · parent '+n.parent+(n.exception?' · '+n.exception:'');
+      box.append(info);
+      for(const child of children.get(n.id)||[])box.append(draw(child,depth+1));
+    }
+    if(depth<2 && nodes.length<500){fill();box.open=true}
+    box.ontoggle=()=>{if(box.open)fill()};
+    return box;
+  }
+  for(const root of children.get('0')||[]) tree.append(draw(root,0));
+  if(!nodes.length)tree.textContent='Chưa ghi nhận method.';
+}
+select.onchange=render;render();
+</script></html>

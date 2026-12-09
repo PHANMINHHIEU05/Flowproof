@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+# JSON string arrays are also TOML arrays. Preserve paths with spaces or quotes.
+args=$(python3 -c 'import json,sys; p=sys.argv[1]; print(json.dumps(["-Dflowproof.cache="+p+"/target/project-index","-cp",p+"/target/classes:"+p+"/target/dependency/*","io.flowproof.Main","mcp",p],ensure_ascii=False))' "$root")
+# Terminal Fedora có thể không kế thừa PATH của ứng dụng desktop.
+if command -v codex >/dev/null 2>&1; then
+    codex_bin=codex
+elif [[ -x /usr/lib/chatgpt/resources/codex ]]; then
+    codex_bin=/usr/lib/chatgpt/resources/codex
+else
+    echo "Không tìm thấy Codex CLI. Hãy thêm thư mục chứa codex vào PATH." >&2
+    exit 127
+fi
+exec "$codex_bin" -c 'mcp_servers.flowproof.command="java"' -c "mcp_servers.flowproof.args=$args" "$@"

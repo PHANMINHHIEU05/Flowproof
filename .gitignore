@@ -1,5 +1,6 @@
 # Maven build output
 /target/
+/agent/target/
 *.class
 
 # Local IDE metadata

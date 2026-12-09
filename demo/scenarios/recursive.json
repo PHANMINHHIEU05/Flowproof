@@ -1,0 +1,16 @@
+{
+  "name": "recursive-demo",
+  "handler": "scenariodemo.RecursiveHandler",
+  "include": "scenariodemo",
+  "classpath": "../../target/scenario-demo/classes",
+  "method": "POST",
+  "path": "/recursive",
+  "concurrency": 2,
+  "timeoutSeconds": 15,
+  "cases": [
+    {"id":"depth-three","bodyFile":"depth.txt","expectedStatus":200,"expectedBody":"3",
+     "expectedMethods":{"scenariodemo.RecursiveHandler.recursive(int)":4}},
+    {"id":"dependency-down","body":"-1","expectedStatus":503,"expectedBody":"dependency unavailable",
+     "expectedMethods":{"scenariodemo.RecursiveHandler.recursive(int)":0}}
+  ]
+}

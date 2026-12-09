@@ -41,6 +41,11 @@ public final class AnalysisReport {
     // Quan hệ override tĩnh. Spring có thể chọn một implementation khác tại runtime.
     public record Implementation(String declaration, String method) {}
 
+    public record SpringBoundary(String annotation, String location) {}
+    public final java.util.Map<String, List<SpringBoundary>> springBoundaries = new java.util.HashMap<>();
+
+    public final java.util.Map<String, String> typeContexts = new java.util.HashMap<>();
+    public final java.util.Map<String, String> methodDefinitions = new java.util.HashMap<>();
     public final List<Type> types = new ArrayList<>();
     public final List<Method> methods = new ArrayList<>();
     public final List<Endpoint> endpoints = new ArrayList<>();

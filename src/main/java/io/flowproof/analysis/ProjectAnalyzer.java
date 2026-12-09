@@ -47,7 +47,16 @@ public final class ProjectAnalyzer {
         return analyze(root, extraSources, jars, Scope.CALLERS, filter, depth);
     }
 
-    private enum Scope { ALL, ENDPOINTS, FLOW, CALLERS }
+    public AnalysisReport analyzeBehavior(Path root, List<Path> sources, List<Path> jars,
+                                         java.util.Set<String> observed) throws IOException {
+        return analyze(root, sources, jars, Scope.ALL, "", 0, observed);
+    }
+
+    public AnalysisReport analyzeImpact(Path root) throws IOException {
+        return analyze(root, List.of(), List.of(), Scope.IMPACT, "", 0);
+    }
+
+    private enum Scope { IMPACT, ALL, ENDPOINTS, FLOW, CALLERS }
 
     private record SourceMethod(String signature, MethodDeclaration node, Path file) {}
     private record PendingMethod(String signature, int remaining) {}
@@ -55,6 +64,21 @@ public final class ProjectAnalyzer {
 
     private AnalysisReport analyze(Path root, List<Path> extraSources, List<Path> jars,
                                    Scope scope, String filter, int depth) throws IOException {
+        return analyze(root, extraSources, jars, scope, filter, depth, null);
+    }
+
+    private AnalysisReport analyze(Path root, List<Path> extraSources, List<Path> jars,
+                                  Scope scope, String filter, int depth, java.util.Set<String> observed) throws IOException {
+        return analyze(root, extraSources, jars, scope, filter, depth, observed, null);
+    }
+
+    AnalysisReport analyzeIndexed(Path root,List<Path> sources,List<Path> jars,MethodReuse reuse) throws IOException {
+        return analyze(root,sources,jars,Scope.ALL,"",0,null,reuse);
+    }
+
+    private AnalysisReport analyze(Path root, List<Path> extraSources, List<Path> jars, Scope scope,
+                                   String filter, int depth, java.util.Set<String> observed, MethodReuse reuse) throws IOException {
+        long started = System.nanoTime(), parseNanos = 0;
         var scanner = new ProjectScanner();
         var files = new LinkedHashSet<>(scanner.scan(root));
         root = root.toRealPath();
@@ -68,7 +92,12 @@ public final class ProjectAnalyzer {
                 for (Path file : sourceFiles) files.add(file.toRealPath());
             }
         }
-        var solver = new CombinedTypeSolver(new ReflectionTypeSolver());
+        long scanned = System.nanoTime();
+        var solver = new CombinedTypeSolver(new ReflectionTypeSolver() {
+            @Override protected boolean filterName(String name) {
+                return super.filterName(name) || name.startsWith("com.sun.net.httpserver.");
+            }
+        });
         for (Path source : sources) {
             solver.add(new JavaParserTypeSolver(source, new ParserConfiguration().setLanguageLevel(language)));
         }
@@ -81,30 +110,51 @@ public final class ProjectAnalyzer {
         var methods = new LinkedHashMap<String, SourceMethod>();
         for (Path file : files) {
             Path relative = root.relativize(file);
+            long parseStart = System.nanoTime();
             var result = parser.parse(file);
+            parseNanos += System.nanoTime()-parseStart;
             if (!result.isSuccessful()) {
+                if (reuse != null) reuse.current.safe = false;
                 report.diagnostics.add(relative + ": " + result.getProblems());
                 continue;
             }
             var unit = result.getResult().orElseThrow();
+            if (reuse != null) reuse.inspectFile(relative, unit);
             for (var type : unit.findAll(ClassOrInterfaceDeclaration.class)) {
                 // Chỉ lập chỉ mục kiểu có tên đầy đủ (cấp file hoặc kiểu thành viên).
                 if (type.getFullyQualifiedName().isEmpty()) continue;
-                analyzeType(type, relative, report, methods);
+                analyzeType(type, relative, report, methods, observed, scope == Scope.IMPACT);
             }
         }
+        if (reuse != null) {
+            if (methods.size() != report.methods.size()) reuse.current.safe = false;
+            for (var m : methods.values()) reuse.inspectMethod(m.signature(),m.file(),m.node());
+        }
+        long indexed = System.nanoTime();
         switch (scope) {
-            case ALL -> methods.values().forEach(method -> analyzeCalls(method, report));
+            case ALL, IMPACT -> methods.values().stream().filter(m -> observed == null || observed.contains(m.signature().replace('$', '.'))).forEach(method -> {
+                if (reuse == null || !reuse.copy(method.signature(),report)) analyzeCalls(method, report);
+            });
             case FLOW -> analyzeReachable(filter, depth, methods, report);
             case CALLERS -> analyzeIncoming(filter, depth, methods, report);
             case ENDPOINTS -> { /* Endpoint chỉ cần thông tin khai báo. */ }
         }
+        if (scope == Scope.ALL && observed == null) java.util.logging.Logger.getLogger(ProjectAnalyzer.class.getName())
+                .info("files=" + files.size() + " scan_ms=" + (scanned-started)/1_000_000
+                        + " parse_ms=" + parseNanos/1_000_000 + " metadata_ms=" + (indexed-scanned-parseNanos)/1_000_000
+                        + " calls_ms=" + (System.nanoTime()-indexed)/1_000_000);
         return report;
     }
 
     private void analyzeType(ClassOrInterfaceDeclaration type, Path file, AnalysisReport report,
-                             Map<String, SourceMethod> methods) {
+                             Map<String, SourceMethod> methods, java.util.Set<String> observed, boolean impact) {
         String owner = type.getFullyQualifiedName().orElseThrow();
+        if (impact) {
+            // Tách thay đổi context (field, annotation, import...) khỏi thay đổi thân method.
+            var context = type.clone();
+            context.getMembers().removeIf(member -> member instanceof MethodDeclaration || member instanceof TypeDeclaration<?>);
+            report.typeContexts.put(owner, type.findCompilationUnit().orElseThrow().getImports() + "\n" + context);
+        }
         var parents = new ArrayList<String>();
         type.getExtendedTypes().forEach(t -> parents.add(t.toString()));
         type.getImplementedTypes().forEach(t -> parents.add(t.toString()));
@@ -129,8 +179,11 @@ public final class ProjectAnalyzer {
                 report.diagnostics.add(location(file, method) + ": dùng chữ ký từ source: " + signature
                         + " (" + reason(resolutionFailure) + ")");
             }
+            if (impact) report.methodDefinitions.put(signature, method.toString());
             report.methods.add(new AnalysisReport.Method(signature, method.getTypeAsString(), location(file, method),
                     method.getAnnotations().stream().map(Object::toString).toList()));
+            if (observed != null && observed.contains(signature.replace('$', '.')))
+                collectSpringBoundaries(type, method, signature, file, report);
             SpringMappings.collect(type, method, signature, report);
             collectImplementations(method, signature, ancestors, report);
             methods.put(signature, new SourceMethod(signature, method, file));
@@ -142,6 +195,24 @@ public final class ProjectAnalyzer {
                 report.methodsWithExits.add(signature);
             }
         }
+    }
+
+    private void collectSpringBoundaries(ClassOrInterfaceDeclaration type, MethodDeclaration method,
+                                                String signature, Path file, AnalysisReport report) {
+        var boundaries = new ArrayList<AnalysisReport.SpringBoundary>();
+        for (var declaration : List.<BodyDeclaration<?>>of(type, method)) {
+            for (var annotation : declaration.getAnnotations()) {
+                String name = annotation.getNameAsString();
+                for (String spring : List.of("org.springframework.transaction.annotation.Transactional",
+                        "org.springframework.scheduling.annotation.Async")) {
+                    boolean imported = spring.endsWith("." + name) && type.findCompilationUnit().orElseThrow()
+                            .getImports().stream().anyMatch(i -> !i.isAsterisk() && i.getNameAsString().equals(spring));
+                    if (spring.equals(name) || imported) boundaries.add(new AnalysisReport.SpringBoundary(
+                            spring, location(file, annotation)));
+                }
+            }
+        }
+        if (!boundaries.isEmpty()) report.springBoundaries.put(signature, boundaries);
     }
 
     private void analyzeCalls(SourceMethod method, AnalysisReport report) {
@@ -245,21 +316,28 @@ public final class ProjectAnalyzer {
     private void collectImplementations(MethodDeclaration method, String signature,
                                         List<ResolvedReferenceType> ancestors, AnalysisReport report) {
         if (method.isStatic() || !method.isPublic() || method.getBody().isEmpty()) return;
+        // JavaParser trả về tập method không có thứ tự; xử lý từng ứng viên độc lập.
+        var matched = new java.util.TreeSet<String>();
+        var problems = new java.util.TreeSet<String>();
         try {
             String parameters = method.resolve().getSignature();
             for (var ancestor : ancestors) {
                 if (!ancestor.getTypeDeclaration().orElseThrow().isInterface()) continue;
                 for (var inherited : ancestor.getDeclaredMethods()) {
-                    // So chữ ký đã phân giải gồm kiểu tham số, tránh nối nhầm overload cùng tên.
-                    if (!inherited.getDeclaration().isStatic() && inherited.getSignature().equals(parameters)) {
-                        report.implementations.add(new AnalysisReport.Implementation(
-                                inherited.getDeclaration().getQualifiedSignature(), signature));
+                    var declaration = inherited.getDeclaration();
+                    if (!declaration.getName().equals(method.getNameAsString()) || declaration.isStatic()) continue;
+                    try {
+                        if (inherited.getSignature().equals(parameters)) matched.add(declaration.getQualifiedSignature());
+                    } catch (RuntimeException failure) {
+                        problems.add(reason(failure));
                     }
                 }
             }
         } catch (RuntimeException failure) {
-            report.diagnostics.add(signature + ": chưa phân giải override: " + reason(failure));
+            problems.add(reason(failure));
         }
+        matched.forEach(target -> report.implementations.add(new AnalysisReport.Implementation(target, signature)));
+        problems.forEach(problem -> report.diagnostics.add(signature + ": chưa phân giải override: " + problem));
     }
 
     private String reason(RuntimeException failure) {

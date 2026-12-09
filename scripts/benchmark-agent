@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Compare fresh JVMs, rotating launch order and retaining each recording."""
+import hashlib
+import json
+import os
+import platform
+import re
+import statistics
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+AGENT = ROOT / "agent/target/flowproof-agent.jar"
+MODES = ("baseline", "methods", "branches")
+
+
+def measure(mode, iteration, folder, classes):
+    trace = folder / f"{iteration}-{mode}.jsonl"
+    args = ["java", "-Xms64m", "-Xmx128m"]
+    if mode != "baseline":
+        args.append(f"-javaagent:{AGENT}=include=benchmark.work;output={trace};branches={str(mode == 'branches').lower()}")
+    start = time.perf_counter_ns()
+    process = subprocess.run(args + ["-cp", str(classes), "benchmark.Driver"],
+                             capture_output=True, text=True, timeout=60)
+    wall = time.perf_counter_ns() - start
+    (folder / f"{iteration}-{mode}.log").write_text(process.stdout + process.stderr)
+    process.check_returncode()
+    batch = int(re.search(r"batch_ns=(\d+)", process.stderr).group(1))
+    row = dict(round=iteration, mode=mode, wall_ms=wall / 1e6, batch_ms=batch / 1e6,
+               trace_bytes=0, dropped=None, complete=None)
+    if mode != "baseline":
+        counts = dict(enter=0, exit=0, branch=0)
+        last = {}
+        with trace.open() as stream:
+            for line in stream:
+                last = json.loads(line)
+                if last["type"] in counts:
+                    counts[last["type"]] += 1
+        expected = dict(enter=2000, exit=2000, branch=2000 if mode == "branches" else 0)
+        complete = (last.get("type") == "summary" and counts == expected
+                    and sum(counts.values()) == last["written"] == last["attempted"]
+                    and all(last[k] == 0 for k in ("activeSpans", "depthSkipped", "errors", "dropped")))
+        row.update(trace_bytes=trace.stat().st_size, dropped=last.get("dropped"), complete=complete, events=counts)
+    return row
+
+
+def main():
+    if not AGENT.is_file():
+        raise SystemExit("Build agent first: mvn -f agent/pom.xml package")
+    parent = ROOT / "target/benchmark"
+    parent.mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
+    print(folder, flush=True)
+    classes = folder / "classes"
+    classes.mkdir()
+    subprocess.run(["javac", "--release", "11", "-g", "-d", str(classes),
+                    *sorted((ROOT / "demo/benchmark").glob("*.java"))], check=True)
+    rows = []
+    for iteration in range(3):
+        for mode in MODES[iteration:] + MODES[:iteration]:
+            rows.append(measure(mode, iteration + 1, folder, classes))
+    medians = {mode: {key: statistics.median(r[key] for r in rows if r["mode"] == mode)
+                      for key in ("wall_ms", "batch_ms", "trace_bytes")} for mode in MODES}
+    report = dict(java=subprocess.run(["java", "-version"], capture_output=True, text=True).stderr.strip(),
+                  platform=platform.platform(), cpus=len(os.sched_getaffinity(0)),
+                  agent_sha256=hashlib.sha256(AGENT.read_bytes()).hexdigest(), rows=rows, medians=medians)
+    (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(medians, indent=2))
+    if any(row["complete"] is False for row in rows):
+        raise SystemExit("Incomplete recording; inspect report.json before interpreting timings")
+
+
+if __name__ == "__main__":
+    main()

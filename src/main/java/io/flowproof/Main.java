@@ -6,6 +6,8 @@ import io.flowproof.analysis.CallerExplorer;
 import io.flowproof.analysis.AnalysisReport;
 import io.flowproof.analysis.TreeDisplay;
 import io.flowproof.cli.QueryOptions;
+import io.flowproof.runtime.TraceCommand;
+import io.flowproof.change.ChangeCommand;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.logging.Logger;
@@ -24,6 +26,20 @@ public class Main {
     }
 
     static int run(String[] args) throws IOException {
+        if (args.length > 0 && args[0].equals("endpoint-view"))
+            return io.flowproof.runtime.EndpointView.run(args);
+        if (args.length > 0 && args[0].equals("view")) {
+            if (args.length != 3) throw new IllegalArgumentException("view <trace.jsonl> <new.html>");
+            return io.flowproof.runtime.TraceView.export(Path.of(args[1]), Path.of(args[2]));
+        }
+        if (args.length > 0 && args[0].equals("mcp")) {
+            if (args.length != 2) throw new IllegalArgumentException("mcp <workspace>");
+            new io.flowproof.mcp.McpServer(Path.of(args[1])).serve(System.in, System.out);
+            return 0;
+        }
+        if (args.length > 0 && args[0].equals("scenario")) return io.flowproof.scenario.ScenarioRunner.run(args);
+        if (args.length > 0 && ChangeCommand.supports(args[0])) return ChangeCommand.run(args);
+        if (args.length > 0 && (args[0].equals("trace") || args[0].equals("behavior"))) return TraceCommand.run(args);
         if (args.length == 1 && (args[0].equals("--help") || args[0].equals("-h"))) {
             LOGGER.info(USAGE);
             return 0;
@@ -51,17 +67,22 @@ public class Main {
 
     private static final String USAGE = "Main <project> | endpoints <project> [--filter <text>] "
             + "| flow <project> <method hoặc HTTP path> | callers <project> <method> [--depth 1..10] "
-            + "[--source-root <src/main/java>]... [--classpath-file <file>] [--package <prefix>] [--diagnostics]";
+            + "[--source-root <src/main/java>]... [--classpath-file <file>] [--package <prefix>] [--diagnostics]"
+            + " | trace <file.jsonl> [--id <traceId>] [--project <module>]"
+            + " | behavior <file.jsonl> --project <module> [--id <traceId>] | " + ChangeCommand.USAGE + " | " + io.flowproof.scenario.ScenarioRunner.USAGE + " | mcp <workspace> | view <trace.jsonl> <new.html> | " + io.flowproof.runtime.EndpointView.USAGE;
 
     private static int query(String[] args) throws IOException {
         QueryOptions options = QueryOptions.parse(args);
         String filter = options.filter();
         boolean list = options.endpoints();
-        var analyzer = new ProjectAnalyzer();
-        AnalysisReport report;
-        if (list) report = analyzer.analyzeEndpoints(options.root(), options.sources(), options.jars());
-        else if (options.callers()) report = analyzer.analyzeCallers(options.root(), options.sources(), options.jars(), filter, options.depth());
-        else report = analyzer.analyzeFlow(options.root(), options.sources(), options.jars(), filter, options.depth());
+        AnalysisReport report = io.flowproof.analysis.ProjectIndex.open(options.root(), options.sources(), options.jars());
+        long started = System.nanoTime();
+        try {
+            return render(options, filter, list, report);
+        } finally { LOGGER.info("Graph query+render: " + (System.nanoTime()-started)/1_000_000 + " ms"); }
+    }
+
+    private static int render(QueryOptions options,String filter,boolean list,AnalysisReport report) {
         if (!report.diagnostics.isEmpty()) {
             LOGGER.warning("Có " + report.diagnostics.size() + " cảnh báo phân tích. "
                     + "Cây có thể thiếu method hoặc quan hệ. Thêm --diagnostics để xem chi tiết.");
@@ -108,7 +129,7 @@ public class Main {
         LOGGER.info(explorer.tree(matches.getFirst(), depth, TreeDisplay.compact(report, packagePrefix)));
         long unresolved = report.calls.stream().filter(call -> !call.resolved()).count();
         if (unresolved > 0) {
-            LOGGER.warning("Có " + unresolved + " vị trí gọi có cùng tên method chưa phân giải được. "
+            LOGGER.warning("Có " + unresolved + " vị trí gọi trong chỉ mục chưa phân giải được. "
                     + "Kết quả có thể thiếu caller.");
         }
         return 0;

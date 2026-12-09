@@ -76,7 +76,7 @@ public final class CallerExplorer {
         return result.toString();
     }
 
-    private List<Call> incomingCalls(String method) {
+    public List<Call> incomingCalls(String method) {
         var calls = new ArrayList<Call>();
         for (String target : possibleTargets(method)) calls.addAll(incoming.getOrDefault(target, List.of()));
         return calls;

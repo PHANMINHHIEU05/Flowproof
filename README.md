@@ -179,3 +179,394 @@ Các phần chính để đọc code:
 - `QueryOptions` xử lý đường dẫn source và file classpath.
 - `ResolutionInputsTest` kiểm chứng lời gọi qua interface, overload, nhiều implementation, source root khác và dependency JAR.
 - `Milestone02Test` nghiệm thu truy vấn xuôi từ method, truy ngược đến endpoint, lựa chọn overload, cảnh báo parse/unresolved và cú pháp CLI.
+
+## Milestone 03 — Runtime Tracing
+
+Milestone 03 thu thập bằng chứng method execution trong phạm vi package và cùng thread. Agent nằm ở Maven project riêng trong `agent/`, biên dịch bytecode Java 11. CLI vẫn dùng Java 21. Agent JAR shade và relocate Byte Buddy để tách dependency khỏi ứng dụng được quan sát.
+
+Build và nghiệm thu cả hai phần từ thư mục gốc FlowProof:
+
+```bash
+mvn -q -f agent/pom.xml verify
+mvn -q test dependency:copy-dependencies -DincludeScope=runtime
+```
+
+Lệnh `verify` của agent chạy unit test, đóng gói JAR rồi chạy các test JVM riêng với `-javaagent`. Các test xác nhận giá trị trả về, exception và kết quả ứng dụng vẫn đúng; có overload, đệ quy, nhiều thread, queue đầy, giới hạn event và cấu hình sai.
+
+Chạy ví dụ Java nhỏ (dùng một đường dẫn output chưa tồn tại):
+
+```bash
+mkdir -p target/runtime-demo/classes
+javac --release 11 -d target/runtime-demo/classes \
+  agent/src/test/resources/sample-project/src/main/java/sample/Scenario.java
+java '-javaagent:agent/target/flowproof-agent.jar=include=sample;output=target/runtime-demo/recording.jsonl' \
+  -cp target/runtime-demo/classes sample.Scenario
+java -cp 'target/classes:target/dependency/*' io.flowproof.Main \
+  trace target/runtime-demo/recording.jsonl
+```
+
+Ví dụ tạo ba trace riêng: luồng main và hai worker thread. Đọc ID từ danh sách rồi chọn một trace để xem cây và liên kết source:
+
+```bash
+java -cp 'target/classes:target/dependency/*' io.flowproof.Main \
+  trace target/runtime-demo/recording.jsonl --id 1 \
+  --project agent/src/test/resources/sample-project
+```
+
+Agent nhận các tùy chọn phân cách bằng dấu chấm phẩy, nên đối số `-javaagent` được đặt trong dấu nháy.
+
+| Tùy chọn | Ý nghĩa | Mặc định |
+|---|---|---|
+| `include` | Một prefix package ứng dụng, so theo ranh giới dấu chấm | Bắt buộc |
+| `output` | Đường dẫn file JSONL mới, thư mục cha phải tồn tại | Bắt buộc |
+| `capacity` | Số event tối đa đang chờ trong queue, từ 1 đến 1.000.000 | 8192 |
+| `maxDepth` | Số frame tối đa mỗi thread, từ 1 đến 1024 | 256 |
+| `maxEvents` | Tổng event được thử ghi trước khi bỏ các event tiếp theo, tối đa 100.000.000 | 100000 |
+
+`output` dùng CREATE_NEW để tránh ghi đè trace cũ. Cấu hình sai hoặc không mở được output sẽ ghi thông báo `FlowProof disabled` qua logger và ứng dụng tiếp tục chạy. File trace và output build nằm dưới thư mục target đã được gitignore.
+
+Trên một ứng dụng Spring Boot, thêm agent vào VM options hoặc lệnh chạy executable JAR. Ví dụ scope hẹp cho phần report của Alert:
+
+```bash
+java '-javaagent:/home/hiubeo/Documents/Flowproof/agent/target/flowproof-agent.jar=include=vn.alert.api.service.report;output=/tmp/alert-report-run01.jsonl;maxEvents=100000' \
+  -jar /path/to/alert-api.jar
+```
+
+Sau khi thực hiện kịch bản và dừng JVM bình thường, đọc trace bằng CLI. Dùng `--project` để liên kết chữ ký runtime với source hiện tại; có thể thêm `--source-root` và `--classpath-file` như các lệnh phân tích tĩnh:
+
+```bash
+java -cp 'target/classes:target/dependency/*' io.flowproof.Main \
+  trace /tmp/alert-report-run01.jsonl --id 1 \
+  --project /home/hiubeo/Documents/alert/alert-api/alert-api \
+  --classpath-file /tmp/flowproof-alert-classpath.txt
+```
+
+Agent đã được kiểm tra với executable JAR Spring Boot 2.6.7 trên JDK 21, gồm bean và proxy classloader, thu 14 span với summary không mất event. Phiên bản bytecode agent là Java 11; chưa chạy trên JVM 11 thực tế trong môi trường nghiệm thu này. Alert thật chưa được khởi động hoặc gọi API trong bước nghiệm thu.
+
+Luồng xử lý runtime:
+
+```text
+JVM load class thuộc include
+  -> Byte Buddy Advice chèn entry/exit
+  -> TraceRecorder: ThreadLocal stack, spanId, traceId, parentId
+  -> bounded queue: offer, không chờ ghi file
+  -> một consumer ghi JSONL
+  -> shutdown hook: ngừng nhận, drain tối đa 5 giây
+  -> summary với số event mất / span còn mở / lỗi
+  -> CLI kiểm tra tính đầy đủ, dựng cây và nối source
+```
+
+Schema JSONL version 1 gồm session header, event `enter`/`exit` và một summary cuối file. Mỗi event ghi method owner, tên, JVM descriptor (phân biệt overload), ID span/trace/parent, thread ID/name, timestamp tương đối bằng nanoTime, thời lượng và tên lớp exception khi thoát. Session ghi thời điểm bắt đầu theo epoch millis. Agent không thu argument, return value hoặc exception message.
+
+`traceId` là ID của method gốc được quan sát đầu tiên trên thread, trong một session UUID. Các thread mới tạo trace riêng. Nó chưa phải request ID xuyên thread hay distributed trace ID. Parent-child chỉ bao phủ các method đã instrument; các khoảng qua code ngoài scope không có span riêng. Constructor, static initializer, native/abstract/synthetic/bridge method được bỏ qua. Lambda compiler sinh synthetic method không có span riêng, nhưng lời gọi method thông thường bên trong lambda có thể được ghi khi nằm trong scope.
+
+Các trạng thái đọc trace:
+
+- `COMPLETE within configured same-thread scope` nghĩa là có summary hợp lệ, số event khớp, các span có entry/exit, parent nhất quán, không báo dropped/depthSkipped/activeSpans/errors.
+- `INCOMPLETE` xuất hiện khi thiếu summary, JSON bị cắt, mất event, giới hạn độ sâu, lỗi instrumentation hoặc quan hệ span không nhất quán. CLI trả mã 3 khi hiển thị recording incomplete.
+- Trace không tồn tại trả mã 1; lỗi cú pháp lệnh/không đọc được file trả mã 2.
+- Khi có nhiều trace, CLI liệt kê tối đa 50 trace và yêu cầu chọn bằng `--id`. Reader giữ tối đa 100.000 span trong bộ nhớ; vượt giới hạn sẽ báo incomplete. Hãy thu hẹp scope hoặc giảm budget event.
+- `No observed methods` chỉ có nghĩa là không ghi nhận method thuộc scope, cần kiểm tra include, classloader và kịch bản đã chạy.
+
+Queue đầy dùng chính sách bỏ event, đếm dropped và tiếp tục ứng dụng. Vượt budget event tiếp tục bị đếm dropped; không tăng queue vô hạn. Vượt độ sâu đếm depthSkipped. Writer flush khi queue rỗng hoặc idle; lúc ứng dụng đang chạy, file chưa có final summary. Kill cưỡng bức, disk lỗi hoặc drain timeout có thể để lại recording incomplete. Chi phí instrumentation và đồng bộ capture cần benchmark trước khi tăng phạm vi; các thời lượng là inclusive và có thể chứa overhead thu thập.
+
+Liên kết source dùng chữ ký owner/method/parameter types từ descriptor runtime. Chỉ liên kết khi có đúng một khai báo phù hợp; generic erasure, mã sinh hoặc kiểu không phân giải được có thể cho `source: unknown`. Source hiện tại chưa được đối chiếu commit/hash với thời điểm ghi trace.
+
+Phạm vi này chưa có RxJava/Executor context propagation, theo dõi subscribe/callback hoàn tất, HTTP request correlation, SQL/Redis/Kafka instrumentation chuyên biệt hay branch decision runtime. Method trả Single/Future chỉ được đo tới lúc method trả về. Thời điểm công việc async hoàn tất cần instrumentation tương ứng ở giai đoạn mở rộng. Stack cùng thread cũng áp dụng cho virtual thread, nhưng chưa có bộ nghiệm thu virtual thread riêng. Classloader cách ly không nhìn thấy helper của agent cần hỗ trợ riêng.
+
+Các phần chính để đọc code runtime:
+
+- `FlowProofAgent` chọn package, cài Byte Buddy transformer và loại trừ chính agent.
+- `MethodAdvice` chèn entry/exit, bảo toàn exception và return của ứng dụng.
+- `TraceRecorder` quản lý stack cùng thread, queue, ghi file và summary.
+- `TraceRecording` đọc JSONL và xác minh bằng chứng trước khi gắn nhãn complete.
+- `MethodIdentity` giải mã JVM descriptor.
+- `TraceCommand` hiển thị timeline/tree và nối source.
+
+### Milestone 04 · Task 04.1 — Method execution
+
+```bash
+java -cp 'target/classes:target/dependency/*' io.flowproof.Main \
+  behavior target/runtime-demo/trace.jsonl --id 1 --project agent/src/test/resources/sample-project
+```
+
+Mỗi dòng method đếm số lần vào method trong trace đã chọn. Các cạnh nối hai span
+cha–con quan sát được trên cùng thread. Cạnh đệ quy được giữ lại. Exception
+được đếm tại method thoát bằng exception, kể cả khi caller bắt lỗi sau đó.
+CLI ghép chữ ký với source hiện tại và liệt kê các method chưa quan sát trong
+các lớp xuất hiện ở trace này. Với recording INCOMPLETE, số đếm chỉ phản ánh
+những span đọc được. Lệnh dùng chung tùy chọn source và cách chọn trace với lệnh trace.
+
+### Milestone 04 · Quyết định nhánh và bằng chứng hành vi
+
+Để ghi thêm các lệnh IF của JVM, bật `branches=true` khi khởi động ứng dụng.
+Từ thư mục Flowproof, sau khi build CLI và agent:
+
+```bash
+mkdir -p target/runtime-demo/classes
+javac --release 11 -g -d target/runtime-demo/classes \
+  agent/src/test/resources/sample-project/src/main/java/sample/Scenario.java
+TRACE="target/runtime-demo/behavior-$(date +%s).jsonl"
+java "-javaagent:agent/target/flowproof-agent.jar=include=sample;branches=true;output=$TRACE" \
+  -cp target/runtime-demo/classes sample.Scenario
+java -cp 'target/classes:target/dependency/*' io.flowproof.Main \
+  behavior "$TRACE" --id 1 --project agent/src/test/resources/sample-project
+```
+
+Mỗi quyết định chứa span ID, số thứ tự lệnh IF trong method, dòng từ bytecode
+(-1 nếu thiếu debug info) và hướng nhảy. Nhiều điều kiện cùng dòng vẫn có site
+riêng. `jump` và `fallthrough` là hai hướng tại bytecode; javac có thể đảo điều
+kiện Java. Phạm vi probe gồm các lệnh IF so sánh số nguyên, tham chiếu và null,
+kể cả IF theo sau phép so sánh long/float/double. Switch, exception handler và
+các method bị loại khỏi instrumentation nằm ngoài phạm vi. Agent giữ nguyên
+operand cho lệnh IF gốc. Sự kiện nhánh dùng chung hàng đợi và ngân sách maxEvents.
+Trace cũ version 1 vẫn đọc được; bật probe tạo version 2.
+
+Các rule trả về loại bằng chứng, trace ID, span ví dụ và vị trí source khi ghép
+được. OBSERVED đếm sự kiện thực. NOT_EXECUTED chỉ áp dụng cho hướng có số đếm
+bằng 0 tại site đã gặp, trong trace đã chọn của recording đầy đủ. Khi recording
+thiếu, kết luận hạ xuống NOT_OBSERVED. UNKNOWN dùng khi thiếu probe. Rule
+STATIC_CALL so sánh cặp chữ ký caller/callee chính xác với cạnh cha–con quan sát
+được. Nó cần cả hai khai báo trong source và không phân biệt hai call site cùng
+đích. Interface dispatch, callback và thread khác có thể giải thích cạnh thiếu.
+
+EXCEPTION_EXIT ghi class exception thoát method. EXCEPTION_CONTAINED là suy luận
+từ exit lỗi của con và exit bình thường của cha trong recording đầy đủ; vị trí
+catch vẫn cần kiểm tra trong source. SPRING_BOUNDARY ghi POTENTIAL khi method
+đã quan sát hoặc lớp khai báo method có annotation Spring Transactional/Async
+trực tiếp (tên đầy đủ hoặc import tường minh). Kết quả chỉ ra source để kiểm tra
+cấu hình proxy. Transaction thật, commit/rollback và quan hệ giữa các executor
+cần bằng chứng bổ sung. Meta-annotation, annotation kế thừa và wildcard import
+chưa được phân tích. Liên kết source dùng phiên bản hiện tại trên máy.
+
+### Milestone 05 · Change Intelligence
+
+Chạy CLI từ FlowProof với `CP='target/classes:target/dependency/*'`.
+Ví dụ dưới đây dùng hai recording cùng kịch bản. ID là ID riêng của mỗi recording.
+
+```bash
+java -cp "$CP" io.flowproof.Main snapshot before.jsonl --id 1 --scenario create-report --out before.json
+java -cp "$CP" io.flowproof.Main snapshot after.jsonl --id 1 --scenario create-report --out after.json
+java -cp "$CP" io.flowproof.Main impact /path/to/maven-module --base HEAD --snapshot before.json
+java -cp "$CP" io.flowproof.Main behavior-diff before.json after.json
+# Có thể so trực tiếp hai trace mà không cần xuất snapshot
+java -cp "$CP" io.flowproof.Main behavior-diff before.jsonl after.jsonl --before-id 1 --after-id 1
+```
+
+**Impact.** FlowProof dùng Git để so commit đã chọn với working tree của một module
+(`src/main/java`, gồm thay đổi staged, unstaged và file mới chưa bị ignore).
+Source của commit được đọc từ blob vào thư mục tạm. Caller và endpoint được tìm
+ở cả hai phiên bản, kể cả khi method cũ đã bị xóa. So sánh khai báo và thân
+method bằng JavaParser. Đổi chữ ký có thể xuất hiện thành một lần xóa và thêm.
+Thay đổi field, constructor, import hoặc annotation của lớp đưa các method khai
+báo trong lớp vào diện xem xét. Phạm vi chính là class/interface có tên mà scanner
+hỗ trợ. Dependency bên ngoài module, reflection và call chưa phân giải có thể làm
+thiếu caller. `RERUN` liệt kê endpoint hoặc method cần kiểm tra. Với một
+snapshot bổ sung, báo cáo chỉ ra kịch bản đã ghi nhận chữ ký liên quan.
+
+**Snapshot.** File JSON version 1 lưu nhãn kịch bản, session/trace ID, package,
+method gốc, trạng thái recording, thứ tự vào method và chỉ số cha trong trace,
+số lần gọi, cạnh, exception, quyết định nhánh và tổng thời gian inclusive theo
+method. File đích phải mới. Các tổng inclusive có thể chồng nhau khi đệ quy.
+
+**Behavioral diff.** So sánh hai cây gọi cùng thread theo thứ tự entry, quan hệ
+cha–con và số đếm. CLI yêu cầu trùng method gốc, package và nhãn scenario.
+Người chạy chịu trách nhiệm dùng đầu vào và môi trường tương đương. Snapshot
+chưa xác minh Git commit của binary. Site nhánh giữa hai build chỉ đối chiếu
+theo chữ ký, dòng bytecode và ordinal; di chuyển code có thể làm đổi khóa.
+Nếu một bên không có branch probe, CLI bỏ qua phần so nhánh. Nếu một recording
+thiếu event, kết quả có nhãn INCOMPLETE và exit code 3. Số đếm vắng mặt trên
+recording thiếu không đủ để xác nhận hành vi biến mất. Khác biệt thời gian
+riêng lẻ không được dùng để kết luận regression.
+
+### Milestone 06 · Scenario Engine
+
+Mỗi file JSON mô tả một HTTP handler test, package ghi trace, dữ liệu của từng
+case, số request được chạy đồng thời và kết quả mong đợi. Handler là class
+public triển khai JDK HttpHandler, có constructor public không tham số.
+Classpath của fixture (một thư mục classes hoặc JAR) và bodyFile được tính từ
+vị trí file JSON. Dữ liệu test có thể ghi trực tiếp bằng body. So khớp response
+body theo chuỗi chính xác, gồm cả khoảng trắng.
+
+```bash
+mvn -q package dependency:copy-dependencies -DincludeScope=runtime
+mvn -q -f agent/pom.xml package
+mkdir -p target/scenario-demo/classes
+javac -d target/scenario-demo/classes demo/scenarios/src/scenariodemo/RecursiveHandler.java
+
+CP='target/classes:target/dependency/*'
+java -cp "$CP" io.flowproof.Main scenario plan demo/scenarios/recursive.json
+java -cp "$CP" io.flowproof.Main scenario verify demo/scenarios/recursive.json
+```
+
+Plan in kỳ vọng đã khai báo. Verify khởi động JVM riêng có agent, bind loopback
+với port do hệ điều hành cấp rồi gửi một request cho mỗi case. Các case trong
+cùng run dùng chung handler và dữ liệu trong bộ nhớ của nó. Demo gửi độ sâu 3
+và tín hiệu giả lập dependency lỗi -1. Đầu ra tương ứng là 200/3 và 503.
+Trường expectedMethods so số lần vào từng chữ ký trong trace của request.
+Runner dùng thread name theo ID case, yêu cầu đúng một root span khớp trên
+thread đó. Công việc async chạy trên thread khác nằm ngoài phạm vi liên kết.
+
+Mỗi run có thư mục mới dưới target/scenario-runs với host.log, trace.jsonl,
+report.txt và một snapshot cho mỗi case ghép được. Dùng `--baseline <thư-mục-run-cũ>`
+để so từng snapshot theo ID case, hoặc `--out <thư-mục-cha>` để đổi nơi lưu.
+Sự khác biệt hành vi được in riêng với kết quả assertion. Mã thoát 0 khi kiểm
+chứng đạt, 1 khi sai kỳ vọng, 2 khi lỗi thiết lập và 3 khi thiếu bằng chứng.
+Timeout và concurrency do scenario khai báo. Runner thực thi mã handler trong
+JVM local, phù hợp với fixture tin cậy; demo dùng dữ liệu test và lỗi 503 được
+tạo trong handler. Scenario Engine hiện hỗ trợ HTTP fixture, không điều khiển
+scheduler hoặc gây lỗi trên database/Kafka thật.
+
+### Milestone 07 · MCP local
+
+MCP client khởi động FlowProof bằng stdio, JSON-RPC 2.0, protocol 2025-06-18.
+Server không cần API key. Client có thể gửi kết quả tool cho model mà client
+đang sử dụng. Từ repo, build như phần CLI rồi chạy:
+
+```bash
+mvn -q package dependency:copy-dependencies -DincludeScope=runtime
+./scripts/codex-flowproof mcp get flowproof
+./scripts/codex-flowproof
+```
+
+Launcher truyền cấu hình cho phiên Codex CLI hiện tại. Với một MCP client khác,
+cấu hình process Java tương đương:
+
+```bash
+java -cp "$PWD/target/classes:$PWD/target/dependency/*" io.flowproof.Main mcp "$PWD"
+```
+
+Các tool project, flow, callers, impact nhận đường dẫn module trong workspace.
+trace nhận file JSONL và traceId. behavior_diff nhận hai snapshot. scenario_report
+nhận thư mục run chứa report.txt. Dữ liệu tool tối đa 48.000 ký tự mỗi kết quả;
+truy vấn đồ thị dùng depth 3. Chọn workspace chứa dữ liệu bạn muốn cung cấp cho
+client. Server đọc các artifact có sẵn và không khởi động ứng dụng được phân tích.
+
+Ví dụ sau khi chạy scenario verify: hỏi Codex “Dùng scenario_report đọc run tại
+target/scenario-runs/<run-id> và giải thích tại sao dependency-down trả HTTP
+503 mà vẫn PASS. Trích trace ID và số lần gọi recursive.” Đối chiếu câu trả lời
+với report.txt theo ba tiêu chí: đúng status mong đợi/thực tế, đúng trace của case,
+đúng số lần gọi method. Đây là kiểm tra truy xuất bằng chứng trên một fixture;
+đánh giá chất lượng nhiều model cần bộ câu hỏi và lần chạy độc lập.
+
+### Milestone 08 · Benchmark chi phí runtime agent
+
+Từ root dự án trên Linux, dùng JDK 21 và Python 3:
+
+```bash
+mvn -q -f agent/pom.xml package
+./scripts/benchmark-agent
+```
+
+Mỗi lần chạy tạo thư mục riêng dưới target/benchmark, chứa report.json, log
+JVM và các recording. Ba vòng chạy đổi thứ tự baseline, method và branch để
+mỗi chế độ xuất hiện một lần ở từng vị trí. Mỗi lượt khởi động JVM mới với
+heap 64–128 MiB, warm-up 1.000 lần gọi rồi đo thêm 1.000 lần. Driver kiểm tra
+checksum cho cả hai batch. `batch_ms` là thời gian batch thứ hai trong JVM;
+`wall_ms` tính từ lúc tạo process đến khi JVM thoát, gồm cả startup và drain.
+Kích thước trace tính cả hai batch. Mỗi trace method phải ghi đủ 4.000 event
+enter/exit; chế độ branch ghi thêm 2.000 quyết định IF. Script kiểm tra số
+đếm, mất event và summary trước khi kết thúc thành công.
+
+Report lưu số đo từng lượt, median, phiên bản Java và hash agent. Đây là
+microbenchmark của một method tính toán nhỏ trên một thread. Baseline có thể
+được JIT inline. Ba lượt cho thấy chi phí trên fixture; đánh giá latency HTTP,
+throughput hoặc tải nhiều thread cần workload riêng.
+
+### JVM profiling agent bằng JDK Flight Recorder
+
+Sau khi build agent, chạy `./scripts/profile-agent` từ repo (JDK có lệnh jfr,
+Python 3). Mỗi lượt tạo thư mục mới trong target/profile chứa agent.jfr,
+summary.txt, samples.json, profile.json, hash JAR, phiên bản Java và trace JSONL.
+Script chạy 30 batch gồm 30.000 lần gọi cost, bật branch probe và kiểm tra đủ
+30.000 enter, 30.000 exit, 30.000 branch cùng summary sạch. Queue 100.000 slot
+được dùng riêng cho profile để giảm nguy cơ mất event. Đây là phép đo riêng
+với benchmark thời gian dùng cấu hình agent mặc định.
+
+profile.json nhóm trọng số mẫu allocation và số CPU sample theo frame FlowProof
+gần nhất trên stack JFR thu được. Trọng số biểu thị ước lượng lượng cấp phát;
+JFR có thể bỏ qua stack ngắn hoặc stack bị cắt. Không dùng các số này như heap
+đang giữ hay thời gian CPU chính xác. Dùng cùng workload, JVM và tùy chọn khi
+so hai build. Mở file agent.jfr bằng JDK Mission Control để xem stack gốc.
+
+### Xem sơ đồ trace trong trình duyệt
+
+Sau khi build CLI, xuất một trace đã ghi thành HTML tự chứa:
+
+```bash
+java -cp 'target/classes:target/dependency/*' io.flowproof.Main view target/runtime-demo/trace.jsonl target/trace-view.html
+xdg-open target/trace-view.html
+```
+
+Chọn trace rồi mở từng nút để xem chữ ký, span cha và các method con.
+Thời gian trên nút bao gồm thời gian của các lời gọi con. HTML chứa dữ liệu
+runtime của recording và mở offline. Chọn tên file mới khi xuất lại.
+
+## Lộ trình tích hợp giao diện
+
+Mỗi milestone có một đầu ra trực quan dùng chung dữ liệu phân tích với CLI và MCP.
+Các mục dưới đây là kế hoạch, ngoại trừ trace viewer đã có ở M03.
+
+| Milestone | Đầu ra giao diện |
+| --- | --- |
+| 01 · Static Analysis | Tìm class và method, xem chữ ký và vị trí trong source. |
+| 02 · Flow Explorer | Chọn endpoint, xem sơ đồ caller/callee, nhận biết cạnh qua interface và lời gọi chưa phân giải. |
+| 03 · Runtime Tracing | Đã có cây span offline, chọn trace và mở nút để xem thời gian, overload và exception. |
+| 04 · Behavior Analysis | Chồng số lần gọi quan sát được lên sơ đồ tĩnh, xem bằng chứng của từng cạnh. |
+| 05 · Change Intelligence | Đánh dấu method đã sửa, endpoint có thể bị ảnh hưởng và chênh lệch giữa hai snapshot. |
+| 06 · Scenario Engine | Xem từng case, kỳ vọng, kết quả HTTP, PASS/FAIL và mở trace tương ứng. |
+| 07 · MCP & AI | Từ kết quả tool, định vị cùng session, trace hoặc method trên giao diện để đối chiếu câu trả lời AI. |
+| 08 · Performance | So sánh các lần benchmark theo workload, thời gian, kích thước trace và số event mất. |
+
+**Đợt triển khai kế tiếp: sơ đồ endpoint và lớp bằng chứng runtime (M02–04).**
+Chọn endpoint để mở cây tĩnh; chọn thêm một trace cùng luồng để đối chiếu cạnh
+theo chữ ký caller/callee. Giữ nhãn văn bản riêng cho cạnh quan sát được, cạnh
+tĩnh chưa quan sát trong trace đã chọn và cạnh chưa phân giải. Khi chọn cạnh,
+hiện vị trí gọi trong source hoặc lý do chưa phân giải, cùng span ID và số lần
+gọi nếu có bằng chứng runtime. Nghiệm thu trên một HTTP fixture có hai kịch bản
+đi qua các nhánh khác nhau: đổi trace phải đổi số đếm và giữ nguyên cây tĩnh.
+
+### Sơ đồ endpoint với trace
+
+```bash
+java -cp 'target/classes:target/dependency/*' io.flowproof.Main endpoint-view \
+  <module-Maven> <recording.jsonl> <file-moi.html>
+```
+
+Mở HTML offline, chọn endpoint và trace có handler khớp chữ ký. Bấm cạnh để xem
+biểu thức, vị trí source và span ID. Có thể mở sâu từng method. Sơ đồ dùng
+module hiện tại, nhận diện endpoint Spring và các đích khả dĩ qua interface.
+Với HTTP fixture của Scenario Engine, truyền thêm `--scenario <scenario.json>`
+để lấy route và liên kết HttpHandler. Nếu recording thiếu event hoặc công việc
+chạy trên thread khác, một cạnh chưa quan sát vẫn có thể đã chạy. Các vị trí
+gọi trùng cặp chữ ký chia sẻ số đếm. Chọn tên HTML mới cho mỗi lần xuất.
+
+Mỗi lần chạy `scenario verify` xuất thêm **report.html** trong thư mục run.
+Mở file bằng trình duyệt, chọn case và bấm method để xem chữ ký. Cột mong đợi
+và thực tế dùng cùng dữ liệu với report.txt. HTML tự chứa cả response và trace.
+
+### Chỉ mục dùng lại cho truy vấn tĩnh
+
+CLI `endpoints`, `flow`, `callers` và các tool MCP `project`, `flow`,
+`callers` dùng chung ProjectIndex. Lần đầu dựng graph của toàn bộ source đã
+chọn và lưu JSON gzip. Các truy vấn tiếp theo chỉ kiểm tra input và đọc graph
+khi log hiện `Index HIT`. Đổi filter, độ sâu hoặc endpoint có thể dùng lại
+cùng index. Lần dựng đầu có thể lâu hơn truy vấn giới hạn phạm vi trước đây.
+
+Mặc định CLI dùng `target/project-index` trong thư mục chạy; launcher Codex
+dùng thư mục này trong repo FlowProof. Có thể đặt `-Dflowproof.cache=/path/to/cache`
+trước `-cp`. Module, source root, các JAR theo thứ tự, phiên bản Java, phiên bản
+schema và nội dung file ảnh hưởng đến việc tái sử dụng. Khi source thay đổi, CLI parse lại module và lấy metadata, cảnh báo khai báo
+từ source mới. Nếu phần ngoài thân method và tập chữ ký vẫn khớp, chỉ method
+có nội dung hoặc vị trí thay đổi mới cần phân giải lại lời gọi. Log
+`Index UPDATED` ghi số method dùng lại và số method xử lý lại. Thêm/xóa file,
+đổi khai báo hoặc classpath, lỗi parse hay chữ ký trùng sẽ dẫn đến dựng lại
+toàn bộ cạnh. Index v1 cũ được thay bằng lần dựng v2 riêng ở truy vấn đầu tiên. Tool MCP hiện dùng source chính và classpath trống;
+CLI có thể tạo chỉ mục riêng với --classpath-file hoặc --source-root. File cache
+chứa chữ ký và biểu thức từ source, nên lưu trong thư mục của người dùng.
+
+Log cold build tách thời gian quét file, parse, xử lý khai báo và phân giải
+lời gọi. Log query gồm tạo graph tra cứu, render và ghi log. Cảnh báo phân
+tích hiện tính trên toàn module; đặc biệt, số call chưa phân giải của lệnh
+callers là tổng toàn chỉ mục. Khi thay đổi logic phân tích hoặc định dạng
+serialization, tăng phiên bản index trong ProjectIndex trước khi phát hành.

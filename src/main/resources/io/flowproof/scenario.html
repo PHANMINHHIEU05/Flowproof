@@ -1,0 +1,41 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FlowProof · Báo cáo kịch bản</title>
+<style>
+:root{color-scheme:light;--bg:#f4f6fa;--panel:#ffffff;--line:#ccd5e1;--ink:#19263a;--muted:#52627a;--mint:#116647;--lilac:#6349a4}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif}header,main{max-width:1392px;margin:auto;padding:0 clamp(16px,4vw,64px)}header{display:flex;align-items:center;gap:12px;height:70px;border-bottom:1px solid var(--line)}header strong{font-size:23px;letter-spacing:-1px}.mark{width:24px;height:24px;transform:rotate(-12deg);border:6px solid var(--mint);border-radius:7px;box-shadow:4px 4px #a7d9c5}header span:last-child{margin-left:auto;color:var(--muted)}main{padding-bottom:48px}.hero{display:flex;align-items:center;justify-content:space-between;margin:32px 0 26px;gap:16px}h1,h2,h3,p{margin:0}h1{font-size:clamp(30px,4vw,54px);line-height:1.12;letter-spacing:-.055em;margin:5px 0 10px}small,.sub,footer{color:var(--muted)}code,.mono{font:14px/1.55 ui-monospace,monospace}.summary{color:var(--mint);border:1px solid #a0cfb8;background:#e4f5eb;padding:9px 15px;border-radius:30px}.grid{display:grid;grid-template-columns:minmax(215px,.8fr) minmax(0,2.4fr);gap:20px}.panel,.side{border:1px solid var(--line);border-radius:16px;background:var(--panel);overflow:hidden}.side{align-self:start;padding:17px}.side h2{font-size:17px;margin:0 0 14px}.case{width:100%;display:grid;gap:5px;text-align:left;padding:12px;margin:8px 0;border-radius:10px;background:#f7f8fc;border:1px solid var(--line);color:var(--ink);cursor:pointer}.case[aria-pressed=true]{border-color:var(--lilac);background:#eeeafa}.case strong{font-size:16px}.PASS{color:var(--mint)}.FAIL{color:#9c302c}.UNKNOWN{color:#805500}.head{padding:20px 24px;display:flex;align-items:center;justify-content:space-between;gap:12px}.head h2{font-size:21px}.canvas{padding:25px;max-height:56vh;overflow:auto;background-color:#f7f8fc;background-image:radial-gradient(#dbe1ec 1px,transparent 1px);background-size:17px 17px;border-block:1px solid var(--line)}.node{width:fit-content;max-width:100%;border:1px solid #b7a9d8;border-left:4px solid var(--lilac);border-radius:9px;background:#ffffff;padding:8px 14px;box-shadow:3px 4px #e0dced}.node summary{cursor:pointer;color:#362656;overflow-wrap:anywhere}.node small{margin-left:9px}.node p{overflow-wrap:anywhere;margin:8px 0}.wire{color:var(--lilac);padding-left:15px;font-size:17px}.evidence{padding:20px 24px}.row{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.row:first-child{color:var(--muted);font-size:13px}.evidence h3{margin-bottom:10px}footer{padding-top:20px;font-size:13px;overflow-wrap:anywhere}button:focus-visible,summary:focus-visible{outline:3px solid var(--mint);outline-offset:3px}@media(max-width:720px){.grid{grid-template-columns:1fr}.hero{flex-wrap:wrap}.canvas,.evidence,.head{padding:16px}.row{font-size:14px}.side{padding:12px}.summary{font-size:14px}}
+</style><header><i class="mark" aria-hidden="true"></i><strong>FlowProof</strong><span>Báo cáo kịch bản</span></header>
+<main><div class="hero"><div><small>Kịch bản HTTP</small><h1 id="name"></h1><code id="route"></code></div><strong class="summary" id="score"></strong></div>
+<div class="grid"><nav class="side" aria-label="Chọn case"><h2>Các trường hợp</h2><div id="cases"></div></nav><section class="panel" aria-live="polite"><div class="head"><div><small id="trace"></small><h2 id="title"></h2></div><strong id="result"></strong></div><div class="canvas"><h3>Luồng thực thi</h3><div id="flow"></div></div><div class="evidence"><h3>Đối chiếu kết quả</h3><div id="checks"></div></div></section></div><footer id="session"></footer></main>
+<script>
+const data=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('__DATA__'),c=>c.charCodeAt(0))));
+const by=id=>document.getElementById(id);
+function tag(type,text,cls){const e=document.createElement(type);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+by('name').textContent=data.name;by('route').textContent=data.route;
+by('score').textContent=data.cases.filter(c=>c.status==='PASS').length+' / '+data.cases.length+' case đạt';
+by('session').textContent='Session '+data.session+(data.complete?' · Đủ dữ liệu trong phạm vi cùng thread':' · Trace thiếu dữ liệu: '+data.problems.slice(0,3).join(', '));
+const traces=new Map();
+for(const s of data.spans){if(!traces.has(s.trace))traces.set(s.trace,[]);traces.get(s.trace).push(s)}
+function select(c){
+ for(const b of by('cases').children)b.setAttribute('aria-pressed',String(b.dataset.id===c.id));
+ by('trace').textContent=c.trace?'Trace #'+c.trace:'Chưa xác định trace';by('title').textContent=c.id;
+ by('result').textContent=c.status;by('result').className=c.status;
+ const checks=by('checks');checks.replaceChildren();
+ function row(label,expected,actual){const r=tag('div',null,'row');r.append(tag('span',label),tag('span',expected),tag('span',actual));checks.append(r)}
+ row('Kiểm tra','Mong đợi','Thực tế');row('HTTP status',c.expectedStatus,c.response.status||'—');row('Response body',c.expectedBody,c.response.error??c.response.body);
+ for(const [method,count] of Object.entries(c.expectedMethods))row(method+' · lần gọi',count,c.counts?((c.counts['METHOD '+method]||0)+(data.complete?'':' (trace thiếu)')):'Chưa có bằng chứng');
+ const flow=by('flow');flow.replaceChildren();
+ const spans=traces.get(c.trace)||[],depths=new Map();
+ if(!spans.length)flow.append(tag('p','Không đủ dữ liệu để ghép cây gọi.'));
+ let index=0;
+ function next(){
+  const end=Math.min(index+100,spans.length);
+  for(;index<end;index++){const s=spans[index],depth=s.parent==='0'?0:(depths.get(s.parent)??-1)+1;
+   depths.set(s.id,depth);const box=tag('div');box.style.marginLeft='min('+Math.min(depth,8)*12+'px, 18vw)';
+   box.append(tag('div',s.parent==='0'?'↓ HTTP':'↳ span '+s.parent+' gọi', 'wire mono'));
+   const card=tag('details',null,'node'),head=tag('summary',s.method.slice(0,s.method.indexOf('(')).split('.').at(-1)+'()');
+   head.append(tag('small','#'+s.id+' · '+(s.duration==null?'thiếu exit':(s.duration/1e6).toFixed(3)+' ms')));
+   card.append(head,tag('p',s.method+(s.exception?' · '+s.exception:''),'mono'));box.append(card);flow.append(box)}
+  if(index<spans.length){const more=tag('button','Xem thêm method','case');more.onclick=()=>{more.remove();next()};flow.append(more)}
+ }next();
+}
+for(const c of data.cases){const b=tag('button',null,'case');b.dataset.id=c.id;b.append(tag('small',c.status,c.status),tag('strong',c.id),tag('small','HTTP '+(c.response.status||'—')+' · Trace '+(c.trace?'#'+c.trace:'—')));b.onclick=()=>select(c);by('cases').append(b)}
+select(data.cases[0]);
+</script></html>

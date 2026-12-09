@@ -1,0 +1,54 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FlowProof · Sơ đồ endpoint</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f4;color:#17372e;font:16px/1.5 system-ui,sans-serif}header{background:#17372e;color:white;padding:16px 5vw;font-size:21px;font-weight:700}main{max-width:1400px;margin:auto;padding:24px 4vw}h1{font-size:clamp(28px,4vw,44px);margin:0 0 16px}nav,.layout{display:flex;gap:18px;align-items:flex-start}label{display:grid;gap:4px;font-weight:600}select,button{font:inherit;color:inherit}select{max-width:100%;padding:8px;border:1px solid #8ca399;border-radius:6px}section,aside{background:white;border:1px solid #cddbd4;border-radius:12px;padding:18px}section{flex:2;min-width:0;overflow:auto}aside{flex:1;position:sticky;top:12px;overflow-wrap:anywhere}h2{font-size:18px;margin:0 0 12px}.children{border-left:2px solid #c6d4ce;margin-left:8px;padding-left:15px}.edge{display:block;text-align:left;background:white;border:1px solid #cad5cf;border-radius:7px;padding:6px 10px;margin:7px 0;cursor:pointer;overflow-wrap:anywhere}.edge.active{outline:2px solid #176545}.hit{background:#e3f5e9}.unknown{background:#fff3da}small{display:block;color:#485d55}details{margin:6px 0}summary{cursor:pointer}p{overflow-wrap:anywhere}footer{margin-top:16px;color:#53665c;font-size:13px}@media(max-width:720px){nav,.layout{display:grid}aside{position:static}}
+</style><header>FlowProof</header><main><h1>Sơ đồ endpoint</h1><nav><label>Endpoint<select id="endpoint"></select></label><label>Lần thực thi<select id="trace"></select></label></nav><p id="status"></p><div class="layout"><section><h2 id="root"></h2><div id="graph"></div></section><aside><h2>Chi tiết cạnh gọi</h2><div id="detail">Chọn một cạnh để xem source và bằng chứng.</div></aside></div><footer id="foot"></footer></main>
+<script>
+const d=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('__DATA__'),c=>c.charCodeAt(0))));
+const el=id=>document.getElementById(id), group=(map,k,v)=>{if(!map.has(k))map.set(k,[]);map.get(k).push(v)};
+const calls=new Map(),impl=new Map(),traces=new Map();
+d.calls.forEach(c=>group(calls,c.caller,c));d.implementations.forEach(i=>group(impl,i.declaration,i.method));d.spans.forEach(s=>group(traces,s.trace,s));
+const short=s=>s.slice(0,s.indexOf('(')).split('.').slice(-2).join('.')+s.slice(s.indexOf('('));
+d.endpoints.forEach((e,i)=>el('endpoint').add(new Option(e.verb+' '+e.path,i)));
+let evidence=new Map(), selected;
+const key=(a,b)=>JSON.stringify([a,b]);
+function changeEndpoint(){
+ const e=d.endpoints[el('endpoint').value],select=el('trace');select.replaceChildren(new Option('Chỉ xem source',''));
+ for(const [id,ss] of traces){const match=ss.find(s=>s.method===e.handler);if(match)select.add(new Option('#'+id+' · '+match.thread,id))}
+ if(select.options.length>1)select.selectedIndex=1;
+ draw();
+}
+function draw(){
+ const e=d.endpoints[el('endpoint').value],id=el('trace').value,ss=traces.get(id)||[];
+ evidence=new Map();const scope=new Map();
+ // Chỉ tính cạnh trong cây con của handler đang chọn.
+ for(const s of ss){const parent=scope.get(s.parent);if(parent)group(evidence,key(parent.method,s.method),parent.id+' → '+s.id);
+ if(parent||s.method===e.handler)scope.set(s.id,s)}
+ el('status').textContent=(id?'Trace #'+id+' · '+(d.complete?'Đủ sự kiện trong phạm vi cùng thread':'Thiếu sự kiện'):'Đang xem luồng tĩnh')+' · '+d.warnings+' cảnh báo phân tích source';
+ el('root').textContent=short(e.handler);el('graph').replaceChildren();el('detail').textContent='Chọn một cạnh để xem source và bằng chứng.';
+ function expand(owner,box,path){
+  for(const call of calls.get(owner)||[]){
+   const targets=[...new Set([call.target,...(impl.get(call.target)||[])])];
+   for(const target of targets){
+    const hits=evidence.get(key(owner,target))||[],btn=document.createElement('button'),badge=document.createElement('small');
+    btn.className='edge '+(!target?'unknown':hits.length?'hit':'');
+    const label=!target?'Chưa phân giải':!id?'Cạnh tĩnh':hits.length?'Đã quan sát · '+hits.length+' lần':'Chưa quan sát trong trace';
+    btn.textContent=target?short(target):call.expression;
+    badge.textContent=label+(target!==call.target?' · qua interface':'');btn.append(badge);box.append(btn);
+    btn.onclick=()=>{selected?.classList.remove('active');selected=btn;btn.classList.add('active');
+     const rows=[label,owner+' → '+(target||call.expression),call.location,call.expression,...(call.contexts||[]).map(c=>c.description)];
+     if(call.reason)rows.push(call.reason);
+     if(hits.length)rows.push('Span cha → con (theo cặp method): '+hits.slice(0,100).join(', ')+(hits.length>100?' …':''));
+     el('detail').replaceChildren(...rows.map(s=>{const p=document.createElement('p');p.textContent=s;return p}))};
+    if(target && calls.has(target)&&!path.has(target)){
+     const more=document.createElement('details'),title=document.createElement('summary'),body=document.createElement('div');
+     title.textContent='Lời gọi bên trong '+short(target);body.className='children';more.append(title,body);box.append(more);
+     more.ontoggle=()=>{if(more.open&&!body.childElementCount)expand(target,body,new Set([...path,target]))};
+    }
+   }
+  }
+ }
+ expand(e.handler,el('graph'),new Set([e.handler]));
+}
+el('foot').textContent='Session '+d.session+' · Ghép theo chữ ký caller/callee. Các vị trí gọi cùng cặp method dùng chung số đếm. Phiên bản source lúc ghi chưa xác minh.';
+el('endpoint').onchange=changeEndpoint;el('trace').onchange=draw;changeEndpoint();
+</script></html>
